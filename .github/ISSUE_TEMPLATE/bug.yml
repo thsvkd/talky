@@ -1,0 +1,25 @@
+name: 버그 신고
+description: Talky에서 재현되는 문제를 알려 주세요.
+body:
+  - type: markdown
+    attributes:
+      value: 실제 녹음, 전사문, 서버 주소, 키, DB는 첨부하지 마세요. 보안 문제는 SECURITY.md를 참고하세요.
+  - type: input
+    id: environment
+    attributes:
+      label: Windows 버전과 Talky 버전 또는 커밋
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 재현 방법
+      description: 입력 방식, 모드, 재현 단계를 적어 주세요. 예시가 필요하면 가상의 문장을 사용하세요.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 기대한 결과와 실제 동작
+    validations:
+      required: true

@@ -1,0 +1,16 @@
+name: 기능 제안
+description: 받아쓰기 과정에서 개선하고 싶은 점을 알려 주세요.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 어떤 상황에서 불편했나요?
+      description: 개인 정보와 실제 음성 기록은 제외해 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 어떻게 동작하면 좋을까요?
+    validations:
+      required: true

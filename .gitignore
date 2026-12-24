@@ -25,3 +25,20 @@ session.json
 selftest.txt
 Thumbs.db
 .DS_Store
+
+# Local transcripts, profiles, credentials and packages
+/recordings/
+/private/
+/local/
+credentials.json
+*.local.json
+*.sqlite*
+*.webm
+*.opus
+*.aac
+*.mp4
+*.pfx
+*.msi
+*.7z
+*.bak
+*.zip.part
