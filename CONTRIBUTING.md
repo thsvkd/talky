@@ -48,7 +48,7 @@ pwsh -NoProfile -File scripts/check-public.ps1
 cargo test --release --locked probe::timed_public_sample -- --ignored --nocapture
 ```
 
-**이 명령은 음성과 교정 요청을 실제 서버에 전송합니다.** 기본 검사와 GitHub Actions에서는 건너뜁니다. 결과는 처리 시간과 비어 있지 않은 전사문을 확인합니다. 인식 정확도를 측정하려면 별도의 정답 문장과 비교해야 합니다.
+**이 명령은 음성과 교정 요청을 실제 서버에 전송합니다.** 기본 검사와 GitHub Actions에서는 건너뜁니다. 테스트에서는 처리 시간을 확인하고 전사문이 비어 있지 않은지 검사합니다. 인식 정확도를 측정하려면 별도의 정답 문장과 비교해야 합니다.
 
 ## 릴리스 전 확인
 
