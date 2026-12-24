@@ -10,6 +10,10 @@ function Assert-Digest($file, $hash) {
     }
 }
 Assert-Digest assets/vad.onnx f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31
+if (Test-Path .git) {
+    node scripts/check-docs.mjs
+    Assert-Success
+}
 Get-ChildItem web/*.js | ForEach-Object {
     node --check $_.FullName
     Assert-Success

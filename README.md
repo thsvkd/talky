@@ -1,51 +1,65 @@
-# Talky · 토키
+<div align="center">
+  <img src="web/talky.svg" width="64" alt="">
+  <h1>Talky · 토키</h1>
+  <p>Windows에서 단축키로 시작하는 한국어 받아쓰기</p>
+  <p><a href="docs/english.md">English</a> · <a href="docs/guide.md">사용법</a> · <a href="docs/server.md">서버 연결</a> · <a href="docs/troubleshooting.md">문제 해결</a> · <a href="CONTRIBUTING.md">기여하기</a></p>
+</div>
 
-Windows용 한국어 받아쓰기 앱입니다. 단축키를 누른 채 말하면 녹음 중간에 전사를 시작하고, 키를 놓으면 문장을 마무리해 원래 입력창에 붙여넣습니다.
+메모장이나 채팅창에 커서를 두고 <kbd>F9</kbd>를 누른 채 말하세요. 키를 놓으면 토키가 받아쓴 문장을 원래 입력창에 붙여넣습니다. 녹음 중에는 작은 창에 파형이 표시됩니다.
 
-Rust와 Tauri 2로 만들었습니다. 음성 구간 감지는 PC에서 실행합니다. 전사와 언어 모델 교정에는 사용자가 지정하는 OpenAI 호환 서버가 필요합니다. 전사 서버와 전사·교정 모델은 별도로 준비해야 합니다.
+![Talky의 받아쓰기 화면. 기본 마이크와 자연스럽게 모드를 선택한 예시](docs/dictation.png)
 
-![예시 문장으로 표시한 Talky 받아쓰기 화면](docs/dictation.png)
+> [!IMPORTANT]
+> **Windows x64용 소스 배포판입니다.** 전사와 교정에 사용할 OpenAI 호환 서버를 직접 준비해야 합니다. 음성 구간은 PC에서 감지하고, 녹음 도중에도 지정한 서버로 음성을 보냅니다. [전송 및 보관 범위](docs/privacy.md)를 먼저 확인하세요.
 
-- **받아쓰기** · 단축키를 길게 누르거나 한 번 눌러 연속 녹음을 시작합니다. 다른 앱에서는 작은 녹음 창으로 상태를 확인합니다.
-- **교정** · 앱별 모드와 용어 사전을 설정하고 원문과 교정 결과를 비교합니다.
-- **기록** · 음성을 보관한 경우 다시 듣거나 재전사할 수 있습니다. 텍스트만 보관해도 다시 교정할 수 있습니다.
+## 말투를 얼마나 다듬을지 선택하세요
 
-## Windows x64에서 빌드
+“했잖아? 넣어보자”라고 말했는데 교정 모델이 “했잖아요. 넣어보겠습니다.”로 바꿨다면, **자연스럽게** 모드는 그 수정을 거절합니다. 이 예시는 [회귀 테스트](src/api.rs)로 확인합니다. 전사 단계에서 이미 바뀐 말투까지 복원하지는 못합니다.
 
-[Visual Studio C++ 빌드 도구와 WebView2](https://v2.tauri.app/start/prerequisites/), [Rust MSVC stable](https://rustup.rs/), Node.js, PowerShell 7이 필요합니다. 저장소 루트에서 실행하세요.
+| 하고 싶은 일 | 선택할 모드 |
+| --- | --- |
+| 전사 서버가 반환한 문장을 그대로 확인하기 | 있는 그대로 |
+| 교정 모델을 호출하지 않고 용어와 치환 규칙 적용하기 | 빠른 입력 |
+| 숫자, 부정 표현, 어미가 달라지는지 검사하며 교정하기 | 자연스럽게 |
+| 기술 메모를 쓰거나 말한 내용을 목록으로 정리하기 | 개발 메모 · 목록 정리 |
+
+## 첫 받아쓰기
+
+### 1. 빌드
+
+[Visual Studio C++ 빌드 도구와 WebView2](https://v2.tauri.app/start/prerequisites/), [Rust stable MSVC](https://rustup.rs/), [Node.js](https://nodejs.org/en/download), [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows), Git을 준비하세요. PowerShell에서 실행합니다.
 
 ```powershell
+git clone https://github.com/thsvkd/talky.git
+cd talky
 rustup component add rustfmt clippy
-pwsh -File scripts/check.ps1
+pwsh -NoProfile -File scripts/check.ps1
 .\target\release\talky.exe
 ```
 
-최초 실행 시 검사 스크립트가 ONNX Runtime 1.32.0을 내려받아 SHA-256을 확인하고 필요한 DLL을 실행 파일 옆에 둡니다. JS 문법, Rust 형식과 정적 분석, 단위 테스트, 릴리스 빌드, 숨겨진 창에서의 자체 검사까지 수행합니다. 실행 파일만 옮기면 DLL을 찾지 못합니다.
+첫 빌드는 Rust 의존성과 ONNX Runtime을 내려받습니다. 마지막에 `OK Tauri main + overlay, Pretendard, IPC, VAD`가 표시되면 자체 검사를 통과한 것입니다. 실행 파일 옆의 DLL 두 개도 필요합니다.
 
-## 첫 연결
+### 2. 서버 연결
 
-1. 서버 설정에서 API 기본 주소(예: `https://example.org/v1`), 전사 모델 ID, 기본 교정 모델 ID를 입력합니다. 고급 모델을 생략하면 기본 모델을 사용합니다. 원격 서버에는 HTTPS를 사용하고, 같은 PC의 루프백 주소에는 HTTP도 허용합니다.
-2. 인증이 필요하면 API 키를 입력합니다. 설정을 다시 저장할 때 키를 비우면 인증 없이 연결합니다. 연결 확인은 `GET /models` 응답의 `data[].id`에서 전사 모델과 기본 교정 모델을 찾습니다.
-3. 새 프로필의 기본 키는 **F9**입니다. 설정에서 단축키, 길게 누르기와 연속 녹음, 녹음 효과음과 볼륨, 자동 붙여넣기를 조절할 수 있습니다.
-4. ‘자연스럽게’ 모드는 말투와 숫자 등을 검사해 과도한 교정을 걸러냅니다. ‘있는 그대로’는 교정을 생략합니다. 기록에서 원문과 결과를 비교할 수 있습니다.
+첫 실행 화면에 **API 기본 주소**, **전사 모델 ID**, **기본 교정 모델 ID**와 필요한 경우 API 키를 입력합니다. 세 API가 같은 기본 주소 아래에 있어야 합니다. [설정 화면과 요청 예시](docs/server.md)에서 서버가 맞는지 확인하세요.
 
-| 요청 | 데이터 |
-| --- | --- |
-| `POST /audio/transcriptions` | multipart WAV, model, language=ko, response_format=json. 응답의 text 사용 |
-| `POST /chat/completions` | 교정 지시, 용어, 전사문. 응답의 choices[0].message.content 사용 |
+### 3. 메모장에서 확인
 
-## 녹음 효과음
+1. 토키에서 **있는 그대로**를 선택합니다.
+2. 메모장에 커서를 두고 <kbd>F9</kbd>를 누른 채 “내일 세 시에 다시 이야기하자”라고 말합니다.
+3. 키를 놓고 문장이 들어오는지 확인합니다. **자연스럽게**로 바꿔 반복한 뒤 **기록**에서 전사 원문과 최종 결과를 비교합니다.
 
-마이크가 열리면 상승음, 정상적으로 녹음을 끝내면 마이크가 닫힌 뒤 하강음이 울립니다. 취소하거나 파일을 전사할 때는 종료음이 울리지 않습니다. 설정의 효과음 볼륨은 두 소리에 함께 적용됩니다. 기본값은 50%이며 0%에서는 음소거됩니다. 대기 중 슬라이더를 변경하면 종료음이 한 번 재생됩니다. Windows 시스템 음량과 녹음 감도에는 영향을 주지 않습니다.
+아무 글자도 입력되지 않으면 [녹음·전사·붙여넣기 중 어디서 멈췄는지 확인하세요](docs/troubleshooting.md).
 
-## 데이터와 보관
+## 알아두면 좋은 제한
 
-녹음 중에도 음성 조각이 전송될 수 있습니다. 취소해도 이미 보낸 데이터는 회수되지 않습니다. 서버가 같은 PC에 있지 않으면 음성은 장치 밖으로 나갑니다.
+- 마이크 녹음은 한 번에 **5분**, 파일은 **30분**까지 지원합니다.
+- 기본값은 **텍스트와 녹음 30일 보관**입니다. 설정에서 저장 안 함, 텍스트만, 기간 지정, 무제한을 선택할 수 있습니다.
+- 녹음 도중 전사를 시작할 수 있습니다. 키를 놓은 뒤에도 남은 음성 전사와 교정 시간이 걸릴 수 있습니다.
+- 다른 창으로 이동하면 자동 붙여넣기를 건너뛰고 결과를 클립보드에 남깁니다.
 
-공개 소스 빌드는 `%LOCALAPPDATA%\Talky\desktop\local.db`에 설정, 서버 인증 정보, 전사 내용과 녹음을 Windows 계정 단위로 암호화해 저장합니다. 기본값은 텍스트와 녹음 30일입니다. 저장 안 함, 텍스트만, 사용자 지정 기간, 무제한 보관을 지원합니다. [보안 안내](SECURITY.md)를 참고하세요.
+## 더 알아보기
 
-## 개발과 라이선스
+[단축키·사전·재전사](docs/guide.md) · [데이터 흐름](docs/privacy.md) · [코드 구조와 테스트](CONTRIBUTING.md) · [보안 제보](SECURITY.md) · [Windows 검사](https://github.com/thsvkd/talky/actions/workflows/windows.yml)
 
-[기여 방법](CONTRIBUTING.md) · [MIT 라이선스](LICENSE) · [외부 구성 요소](NOTICE.md)
-
-GitHub용 Windows 검사와 주간 의존성 업데이트 설정은 `.github/`에 있습니다. 외부 전사 서버를 호출하는 선택 테스트는 기본 검사에서 제외합니다.
+Talky 자체 코드는 [MIT](LICENSE)로 배포합니다. 글꼴, 아이콘, 음성 감지 모델 등의 조건은 [외부 구성 요소](NOTICE.md)를 참고하세요.
