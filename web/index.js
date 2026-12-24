@@ -27,8 +27,8 @@ const iconButton = (id, k, tip) =>
   action(id, "", k, "ico", `title="${tip}" aria-label="${tip}"`);
 function toast(text) {
   clearTimeout(toastTimer);
-  $("output").textContent = text;
-  toastTimer = setTimeout(() => ($("output").textContent = ""), 3500);
+  $("#toast").textContent = text;
+  toastTimer = setTimeout(() => ($("#toast").textContent = ""), 3500);
 }
 function fail(e) {
   if (D.open) {
@@ -726,6 +726,15 @@ async function boot() {
   await reload();
   if (state.test) {
     for (page = 0; page < 6; page++) render();
+    const level = $(".chime-volume output");
+    toast("test");
+    if (
+      !level ||
+      level.value !== "50%" ||
+      getComputedStyle(level).position === "fixed" ||
+      $("#toast").value !== "test"
+    )
+      return api("test", "error");
     await serverEditor();
     if (!$("input[name=token]", D) || $("input[name=token]", D).value)
       throw Error("server form");

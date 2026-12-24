@@ -412,7 +412,7 @@ dialog .tab {
   font-weight: 600;
   margin: 12px 0;
 }
-output {
+#toast {
   position: fixed;
   bottom: 22px;
   left: calc(50% + 96px);
@@ -426,7 +426,7 @@ output {
   pointer-events: none;
   box-shadow: 0 6px 22px #0002;
 }
-output:empty {
+#toast:empty {
   display: none;
 }
 .wordgrid {
