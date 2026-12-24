@@ -11,6 +11,7 @@ node_modules/
 *.dat
 *.wav
 !assets/ready.wav
+!assets/finish.wav
 *.mp3
 *.m4a
 *.flac

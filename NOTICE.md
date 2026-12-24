@@ -10,6 +10,6 @@ Talky의 자체 코드는 [MIT](LICENSE)로 배포합니다. 아래 구성 요�
 | 아이콘 | [Lucide](https://lucide.dev/) · [라이선스](assets/LICENSE-Lucide.txt) |
 | 실행 시 필요한 DLL | [Microsoft ONNX Runtime 1.32.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0) · 검사 스크립트가 원본 라이선스와 제3자 고지를 실행 파일 옆에 추출합니다. |
 
-녹음 시작음 `assets/ready.wav`는 Talky용으로 OpenAI Sound에서 생성해 길이와 음량을 조정했습니다.
+녹음 시작음 `assets/ready.wav`는 Talky용으로 OpenAI Sound에서 생성해 길이와 음량을 조정했습니다. 종료음 `assets/finish.wav`는 시작음의 일부를 역재생하고 감쇠를 적용한 버전입니다.
 
 소스 배포에는 ONNX Runtime DLL이 포함되지 않습니다. 바이너리 재배포 시 위 고지와 Cargo.lock에 고정된 의존성의 라이선스 및 고지를 함께 검토하세요.

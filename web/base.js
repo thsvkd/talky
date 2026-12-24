@@ -98,7 +98,7 @@ let state,
   startTime = 0;
 function accept(s) {
   state = s;
-  cfg = { chime: true, ...s.cfg };
+  cfg = { chime: true, chimeVolume: 50, ...s.cfg };
   if (s.phase === 1 && phase !== 1) {
     startTime = performance.now();
     levels = [];

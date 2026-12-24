@@ -470,3 +470,23 @@ output:empty {
     width: 26px;
   }
 }
+
+.chime-volume {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.chime-volume input {
+  width: 154px;
+  padding: 0;
+  cursor: pointer;
+}
+.chime-volume output {
+  width: 44px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.chime-volume:has(:disabled) {
+  opacity: 0.45;
+}

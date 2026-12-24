@@ -20,35 +20,21 @@ fn join(p: Pending, s: &Core) -> Result<String> {
         }
     }
 }
-// Play from static memory on a worker so audio output cannot stall capture.
-fn ready_sound() {
-    #[link(name = "winmm")]
-    extern "system" {
-        fn PlaySoundW(data: *const u16, module: isize, flags: u32) -> i32;
-    }
-    const SND_MEMORY: u32 = 4;
-    const SND_NODEFAULT: u32 = 2;
-    let _ = thread::Builder::new().name("ready-sound".into()).spawn(|| {
-        // SAFETY: SND_MEMORY takes a complete WAV buffer, valid throughout playback.
-        unsafe {
-            PlaySoundW(
-                include_bytes!("../assets/ready.wav").as_ptr().cast(),
-                0,
-                SND_MEMORY | SND_NODEFAULT,
-            );
-        }
-    });
-}
 fn live(app: &AppHandle, api: &api::Api, cfg: &V) -> Result<(Vec<i16>, String, Instant)> {
     let core = app.state::<Core>();
     let (device, rx) = audio::mic(cfg["mic"].as_str().unwrap_or(""))?;
-    if cfg["chime"] != false && core.phase.load(SeqCst) == 1 {
-        ready_sound();
+    if core.phase.load(SeqCst) == 1 {
+        chime::play(cfg, chime::START);
     }
     stream(
         &core,
         api,
-        device,
+        || {
+            drop(device);
+            if core.phase.load(SeqCst) == 2 {
+                chime::play(&core.config(), chime::END);
+            }
+        },
         rx,
         |bands| {
             let _ = app.emit("levels", bands);
@@ -62,7 +48,7 @@ fn live(app: &AppHandle, api: &api::Api, cfg: &V) -> Result<(Vec<i16>, String, I
 pub fn stream(
     core: &Core,
     api: &api::Api,
-    device: impl Sized,
+    close_mic: impl FnOnce(),
     rx: mpsc::Receiver<Vec<i16>>,
     mut meter: impl FnMut(Vec<f32>),
     mut preview: impl FnMut(&str),
@@ -164,7 +150,7 @@ pub fn stream(
     if core.phase.load(SeqCst) == 1 {
         stop_recording()
     }
-    drop(device);
+    close_mic();
     for more in rx.try_iter() {
         samples.extend(more)
     }
@@ -303,18 +289,4 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
         }
     }
     Ok(item)
-}
-
-#[test]
-fn ready_sound_is_short_pcm() {
-    let bytes = include_bytes!("../assets/ready.wav");
-    assert_eq!(&bytes[0..4], b"RIFF");
-    assert_eq!(&bytes[8..12], b"WAVE");
-    assert_eq!(&bytes[20..24], &[1, 0, 1, 0]);
-    assert_eq!(
-        u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
-        24_000
-    );
-    assert_eq!(&bytes[34..36], &[16, 0]);
-    assert!((4800..24000).contains(&bytes.len()));
 }

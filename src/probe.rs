@@ -61,7 +61,7 @@ fn timed_public_sample() -> Result<()> {
         pipeline::stream(
             &core,
             &api,
-            tx,
+            || drop(tx),
             rx,
             |_| frames += 1,
             |line| {

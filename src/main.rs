@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod api;
 mod audio;
+mod chime;
 mod pipeline;
 #[cfg(test)]
 mod probe;
@@ -231,6 +232,11 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
         *s.mode.lock().unwrap() = current(&new);
     }
     let reposition = new["mini"] != old["mini"] || new["dock"] != old["dock"];
+    let preview =
+        new["chimeVolume"].as_u64().unwrap_or(50) != old["chimeVolume"].as_u64().unwrap_or(50);
+    if preview && s.phase.load(SeqCst) == 0 && !testing() {
+        chime::play(&new, chime::END);
+    }
     *s.cfg.lock().unwrap() = new;
     notify(app);
     if reposition {

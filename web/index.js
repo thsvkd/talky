@@ -221,9 +221,14 @@ function settings() {
     ) +
     item("마이크", "", choice("mic", micList())) +
     item(
-      "녹음 시작음",
-      "마이크가 준비되면 짧은 효과음을 재생합니다",
+      "녹음 효과음",
+      "시작할 때는 올라가는 소리, 끝날 때는 내려가는 소리가 납니다",
       tog("chime"),
+    ) +
+    item(
+      "효과음 볼륨",
+      "",
+      `<div class="chime-volume"><input type="range" id="chimeVolume" data-config="chimeVolume" aria-label="효과음 볼륨" min="0" max="100" step="1" value="${Number(cfg.chimeVolume)}" ${cfg.chime ? "" : "disabled"}><output for="chimeVolume">${Number(cfg.chimeVolume)}%</output></div>`,
     ) +
     item("짧게 눌러 연속 녹음", "한 번 더 누르면 녹음을 끝냅니다", tog("tap")) +
     item("자동 붙여넣기", "끄면 클립보드에만 복사합니다", tog("paste")) +
@@ -540,6 +545,8 @@ document.onchange = async (e) => {
   await save({ [k]: v });
 };
 document.oninput = (e) => {
+  if (e.target.id === "chimeVolume")
+    e.target.nextElementSibling.value = e.target.value + "%";
   if (e.target.id === "q") {
     query = e.target.value;
     $("#entries").innerHTML = filtered();
@@ -720,7 +727,8 @@ async function boot() {
   if (state.test) {
     for (page = 0; page < 6; page++) render();
     await serverEditor();
-    if (!$("input[name=token]", D) || $("input[name=token]", D).value) throw Error("server form");
+    if (!$("input[name=token]", D) || $("input[name=token]", D).value)
+      throw Error("server form");
     D.close();
     await document.fonts.load("500 15px Talky", "받아쓰기");
     await document.fonts.ready;
