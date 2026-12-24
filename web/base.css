@@ -1,0 +1,119 @@
+@font-face {
+  font-family: Talky;
+  src: url(fonts/Pretendard-Regular.ttf);
+  font-weight: 400;
+}
+@font-face {
+  font-family: Talky;
+  src: url(fonts/Pretendard-Medium.ttf);
+  font-weight: 500;
+}
+@font-face {
+  font-family: Talky;
+  src: url(fonts/Pretendard-SemiBold.ttf);
+  font-weight: 600;
+}
+@font-face {
+  font-family: Talky;
+  src: url(fonts/Pretendard-Bold.ttf);
+  font-weight: 700;
+}
+:root {
+  color-scheme: dark;
+  --bg: #1c1c1e;
+  --side: #242426;
+  --fg: #f6f6f7;
+  --dim: #aeafb5;
+  --muted: #94959e;
+  --line: #ffffff18;
+  --hover: #ffffff0d;
+  --field: #ffffff12;
+  --solid: #2b2b2e;
+  --active: #414145;
+  --red: #ff786f;
+  --ink: #181819;
+  --main: #fafafa;
+  font:
+    15px/1.5 Talky,
+    "Malgun Gothic",
+    sans-serif;
+  font-synthesis: none;
+  color: var(--fg);
+  user-select: none;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+:root.light {
+  color-scheme: light;
+  --bg: #fff;
+  --fg: #1c1c1e;
+  --side: #f4f4f6;
+  --solid: #fff;
+  --dim: #565760;
+  --muted: #656671;
+  --line: #00000018;
+  --hover: #00000008;
+  --field: #0000000b;
+  --active: #e3e3e7;
+  --ink: white;
+  --main: #222225;
+  --red: #b32924;
+}
+* {
+  box-sizing: border-box;
+}
+body,
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+button,
+input,
+select,
+textarea {
+  color: inherit;
+  font: inherit;
+}
+button {
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 500;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+button:focus-visible {
+  outline: 2px solid var(--dim);
+  outline-offset: 1px;
+}
+svg {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+kbd {
+  font:
+    500 13px Talky,
+    sans-serif;
+  border: 1px solid var(--line);
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--field);
+  color: var(--fg);
+  white-space: nowrap;
+}
+canvas {
+  display: block;
+}
+[hidden] {
+  display: none !important;
+}

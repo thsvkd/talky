@@ -1,0 +1,1 @@
+Talky, Rust, Tauri, Windows, API, AI, LLM

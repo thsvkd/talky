@@ -1,0 +1,188 @@
+html,
+body {
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+}
+body {
+  display: grid;
+  place-items: center;
+}
+section {
+  position: relative;
+}
+button {
+  font-size: 14px;
+}
+.mini {
+  width: 45px;
+  height: 9px;
+  border-radius: 100px;
+  background: #0009;
+  box-shadow: inset 0 0 0 1px #ffffff4d;
+  color: white;
+  overflow: hidden;
+  transition:
+    width 0.34s cubic-bezier(0.4, 0.02, 0.2, 1),
+    height 0.34s cubic-bezier(0.4, 0.02, 0.2, 1),
+    background 0.25s,
+    opacity 0.2s;
+}
+.mini.active {
+  width: 60px;
+  height: 32px;
+  background: #000d;
+}
+.mini.over {
+  width: 145px;
+  height: 40px;
+  background: #000d;
+}
+.mini button {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 40px;
+  opacity: 0;
+  transform: scale(0.7);
+  pointer-events: none;
+  transition:
+    opacity 0.14s,
+    transform 0.2s,
+    left 0.34s,
+    background 0.2s;
+  border-radius: 18px;
+}
+.mini.over button {
+  pointer-events: auto;
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.12s;
+}
+.mini button:hover {
+  background: #fff3;
+}
+.mini .mode {
+  left: 4px;
+}
+.mini .toggle {
+  left: calc(50% - 20px);
+}
+.mini .flip {
+  right: 4px;
+}
+.mini.active .toggle {
+  left: 4px;
+}
+.mini.active .mode,
+.mini.active .flip {
+  opacity: 0;
+  pointer-events: none;
+}
+.mini.live .toggle {
+  background: #ff000052;
+  color: #ff4848;
+}
+.mini.live .toggle svg {
+  fill: currentColor;
+  stroke: none;
+}
+.mini canvas {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 40px;
+  height: 30px;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    opacity 0.15s,
+    filter 0.15s,
+    left 0.34s;
+}
+.mini.active canvas {
+  opacity: 1;
+}
+.mini.wide canvas {
+  width: 80px;
+}
+.mini.over.active canvas {
+  left: calc(50% + 22px);
+}
+.mini.swap canvas {
+  opacity: 0;
+  filter: blur(3px);
+}
+.classic {
+  width: 430px;
+  height: 125px;
+  border: 1px solid #4f4f50;
+  background: #313030f7;
+  border-radius: 25px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.light .classic {
+  background: #f0f0f0f7;
+  border-color: #c7c6c6df;
+}
+.classic canvas {
+  width: 100%;
+  height: 68px;
+}
+.classic footer {
+  background: #22232399;
+  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: 8px 8px 19px 19px;
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.35fr 1.1fr 1fr;
+  align-items: center;
+  padding: 3px 5px;
+}
+.light .classic footer {
+  background: #fcfcfcf2;
+}
+.classic button {
+  height: 34px;
+  border-radius: 12px;
+  gap: 6px;
+  padding: 0 7px;
+  min-width: 0;
+}
+.classic button span,
+.classic kbd {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.classic button:hover {
+  background: var(--hover);
+}
+.classic .flip {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+}
+.classic:hover .flip {
+  opacity: 1;
+}
+.classic p {
+  height: 68px;
+  overflow: hidden;
+  padding: 3px 30px 3px 10px;
+  display: flex;
+  align-items: center;
+  font-size: 15px;
+  line-height: 1.35;
+}
+.classic .mode {
+  justify-content: start;
+}
+.classic kbd {
+  font-size: 12px;
+}

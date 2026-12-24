@@ -1,0 +1,594 @@
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+mod api;
+mod audio;
+mod pipeline;
+#[cfg(test)]
+mod probe;
+mod server;
+mod store;
+mod win;
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value as V};
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering::SeqCst},
+        mpsc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition};
+struct Core {
+    cfg: Mutex<V>,
+    db: Mutex<rusqlite::Connection>,
+    api: Mutex<Option<api::Api>>,
+    vad: Mutex<Option<audio::Vad>>,
+    keys: mpsc::Sender<win::Request>,
+    phase: AtomicU8,
+    hooked: AtomicBool,
+    editing: AtomicBool,
+    mode: Mutex<V>,
+    overlay: AtomicBool,
+    last: Mutex<V>,
+    pos: Mutex<Option<(i32, i32)>>,
+}
+impl Core {
+    fn config(&self) -> V {
+        self.cfg.lock().unwrap().clone()
+    }
+}
+enum Job {
+    Mic(bool),
+    File(PathBuf),
+    Redo(i64, bool),
+}
+fn current(c: &V) -> V {
+    c["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == c["active"])
+        .cloned()
+        .unwrap_or_else(|| c["modes"][0].clone())
+}
+fn show(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+fn layout(app: &AppHandle, reset: bool) -> Result<()> {
+    let s = app.state::<Core>();
+    let cfg = s.config();
+    let rec = app.get_webview_window("rec").context("녹음 창")?;
+    if cfg["dock"] != true && !s.overlay.load(SeqCst) {
+        rec.hide()?;
+        return Ok(());
+    }
+    let mini = cfg["mini"] == true;
+    let (w, h) = if mini { (145., 40.) } else { (430., 125.) };
+    let pos = *s.pos.lock().unwrap();
+    let mouse = rec.cursor_position()?;
+    let mon = match pos {
+        Some((x, y)) => rec.monitor_from_point(x as f64, y as f64)?,
+        None => None,
+    }
+    .or(rec.monitor_from_point(mouse.x, mouse.y)?)
+    .or(rec.primary_monitor()?)
+    .context("디스플레이")?;
+    let area = mon.work_area();
+    let scale = mon.scale_factor();
+    let (left, top) = (area.position.x, area.position.y);
+    let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);
+    let (width, height) = ((w * scale) as i32, (h * scale) as i32);
+    let (x, y) = pos.unwrap_or(((left + right) / 2, bottom - (44. * scale) as i32));
+    let point = PhysicalPosition::new(
+        (x - width / 2).clamp(left, (right - width).max(left)),
+        (y - height / 2).clamp(top, (bottom - height).max(top)),
+    );
+    if reset || !rec.is_visible()? {
+        rec.set_size(LogicalSize::new(w, h))?;
+        rec.set_position(point)?;
+        rec.show()?;
+    }
+    Ok(())
+}
+fn state(app: &AppHandle) -> V {
+    let s = app.state::<Core>();
+    let cfg = s.config();
+    let stage = s.phase.load(SeqCst);
+    let m = if stage == 0 {
+        current(&cfg)
+    } else {
+        s.mode.lock().unwrap().clone()
+    };
+    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"overlay":s.overlay.load(SeqCst)})
+}
+fn notify(app: &AppHandle) {
+    let _ = app.emit("state", state(app));
+}
+fn stop(app: &AppHandle) {
+    let s = app.state::<Core>();
+    if s.phase.compare_exchange(1, 2, SeqCst, SeqCst).is_ok() {
+        notify(app)
+    }
+}
+fn cancel(app: &AppHandle) {
+    let s = app.state::<Core>();
+    if s.phase
+        .try_update(SeqCst, SeqCst, |p| {
+            if p == 1 || p == 2 {
+                Some(3)
+            } else {
+                None
+            }
+        })
+        .is_ok()
+    {
+        s.overlay.store(false, SeqCst);
+        notify(app);
+        let _ = layout(app, false);
+    }
+}
+fn start(app: &AppHandle, job: Job) -> Result<()> {
+    let s = app.state::<Core>();
+    let cfg = s.config();
+    ensure!(
+        s.api.lock().unwrap().is_some(),
+        "설정에서 전사 서버를 먼저 연결하세요."
+    );
+    let external = matches!(job, Job::Mic(true));
+    let stage = if matches!(job, Job::Mic(_)) { 1 } else { 2 };
+    ensure!(
+        s.phase.compare_exchange(0, stage, SeqCst, SeqCst).is_ok(),
+        "진행 중인 작업을 마쳐주세요."
+    );
+    let mut target = if external { win::foreground() } else { 0 };
+    let source = match &job {
+        Job::File(p) => p
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        Job::Mic(true) => win::appname(target),
+        Job::Mic(false) => "Talky".into(),
+        _ => "다시 처리".into(),
+    };
+    if source.eq_ignore_ascii_case("talky") {
+        target = 0
+    }
+    let m = cfg["modes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| {
+            external
+                && !source.is_empty()
+                && m["apps"].as_str().unwrap_or("").split(',').any(|x| {
+                    x.trim()
+                        .trim_end_matches(".exe")
+                        .eq_ignore_ascii_case(&source)
+                })
+        })
+        .cloned()
+        .unwrap_or_else(|| current(&cfg));
+    *s.mode.lock().unwrap() = m;
+    s.overlay.store(external, SeqCst);
+    let app = app.clone();
+    thread::spawn(move || {
+        let s = app.state::<Core>();
+        notify(&app);
+        let _ = layout(&app, false);
+        let result = pipeline::run(&app, job, cfg, target, source);
+        let cancelled = s.phase.load(SeqCst) == 3;
+        s.overlay.store(false, SeqCst);
+        s.phase.store(0, SeqCst);
+        notify(&app);
+        let _ = layout(&app, false);
+        if !cancelled {
+            match result {
+                Ok(item) => {
+                    *s.last.lock().unwrap() = item.clone();
+                    let _ = app.emit_to("main", "done", json!({"row":item,"open":target==0}));
+                }
+                Err(e) => {
+                    let _ = app.emit("notice", e.to_string());
+                    if external {
+                        let _ = app.emit("failed", e.to_string());
+                    }
+                }
+            }
+        }
+    });
+    Ok(())
+}
+fn persist(app: &AppHandle, new: V) -> Result<()> {
+    let s = app.state::<Core>();
+    let old = s.config();
+    ensure!(
+        new["modes"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|m| m["id"] == new["active"])),
+        "모드 선택 오류"
+    );
+    let change = new["key"] != old["key"]
+        || (!s.hooked.load(SeqCst) && win::key(&new).1 != 0 && s.editing.load(SeqCst));
+    if change {
+        ensure!(s.phase.load(SeqCst) == 0, "녹음을 마친 뒤 변경하세요.");
+        ensure!(
+            win::register(&s, win::key(&new)),
+            "다른 앱이 쓰고 있거나 Windows가 예약한 단축키입니다."
+        );
+    }
+    {
+        let db = s.db.lock().unwrap();
+        store::save(&db, &new)?;
+        store::purge(&db, &new)?;
+    }
+    if new["active"] != old["active"] && s.phase.load(SeqCst) == 1 {
+        *s.mode.lock().unwrap() = current(&new);
+    }
+    let reposition = new["mini"] != old["mini"] || new["dock"] != old["dock"];
+    *s.cfg.lock().unwrap() = new;
+    notify(app);
+    if reposition {
+        layout(app, true)?
+    }
+    Ok(())
+}
+fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
+    let s = app.state::<Core>();
+    if testing() && cmd == "test" {
+        let bit = match arg.as_str() {
+            Some("main") => 1,
+            Some("rec") => 2,
+            _ => {
+                report("render failure");
+                std::process::exit(4)
+            }
+        };
+        if REPORT.fetch_or(bit, SeqCst) | bit == 3 {
+            report("OK Tauri main + overlay, Pretendard, IPC, VAD");
+            app.exit(0);
+        }
+        return Ok(V::Null);
+    }
+    let id = arg.as_i64().unwrap_or(-1);
+    match cmd.as_str() {
+        "state" => return Ok(state(&app)),
+        "save" => persist(&app, arg)?,
+        "edit" => {
+            let enabled = arg == true;
+            ensure!(
+                !enabled || s.phase.load(SeqCst) == 0,
+                "녹음 중에는 바꿀 수 없습니다."
+            );
+            s.editing.store(enabled, SeqCst);
+            if enabled {
+                win::register(&s, (0, 0));
+            } else {
+                win::register(&s, win::key(&s.config()));
+                notify(&app);
+            }
+        }
+        "rows" => return Ok(V::Array(store::list(&s.db.lock().unwrap())?)),
+        "delete" => {
+            s.db.lock()
+                .unwrap()
+                .execute("DELETE FROM entries WHERE id=?", [id])?;
+            let mut last = s.last.lock().unwrap();
+            if last["id"] == id {
+                *last = V::Null;
+            }
+        }
+        "audio" => {
+            use base64::Engine;
+            let bytes = store::audio(&s.db.lock().unwrap(), id)?;
+            let kind = if bytes.starts_with(b"fLaC") {
+                "flac"
+            } else {
+                "wav"
+            };
+            return Ok(json!(format!(
+                "data:audio/{kind};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )));
+        }
+        "modes" => {
+            let cfg = s.config();
+            let rec = app.get_webview_window("rec").unwrap();
+            let mut menu = tauri::menu::MenuBuilder::new(&rec);
+            for (i, m) in cfg["modes"].as_array().unwrap().iter().enumerate() {
+                let name = m["name"].as_str().unwrap_or("").replace("&", "&&");
+                menu = menu.text(
+                    format!("mode-{i}"),
+                    format!(
+                        "{}{}",
+                        if cfg["active"] == m["id"] {
+                            "✓   "
+                        } else {
+                            "     "
+                        },
+                        name
+                    ),
+                );
+            }
+            rec.popup_menu(&menu.build()?)?;
+        }
+        "devices" => return Ok(json!(audio::devices())),
+        "server" => {
+            return Ok(s
+                .api
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|a| a.1.public())
+                .unwrap_or_default())
+        }
+        "configure" => {
+            ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
+            let profile = server::Server::parse(arg)?;
+            let new_client = api::Api::new(profile)?;
+            new_client.1.save(&s.db.lock().unwrap())?;
+            *s.api.lock().unwrap() = Some(new_client);
+            notify(&app);
+        }
+        "disconnect" => {
+            ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
+            s.db.lock().unwrap().execute("DELETE FROM server", [])?;
+            *s.api.lock().unwrap() = None;
+            notify(&app);
+        }
+        "health" => {
+            let api = s.api.lock().unwrap().clone();
+            return Ok(json!(api.and_then(|a| a.verify().ok()).unwrap_or(false)));
+        }
+        "copy" => {
+            win::clipboard(arg.as_str().context("복사할 내용")?.into(), 0, false)?;
+        }
+        "record" => start(&app, Job::Mic(arg == true))?,
+        "cancel" => cancel(&app),
+        "stop" => stop(&app),
+        "file" => {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter(
+                    "오디오",
+                    &[
+                        "mp3", "wav", "flac", "m4a", "ogg", "aac", "mp4", "mkv", "mov", "aiff",
+                    ],
+                )
+                .pick_file()
+            {
+                start(&app, Job::File(path))?
+            }
+        }
+        "redo" => start(
+            &app,
+            Job::Redo(arg["id"].as_i64().context("기록")?, arg["sound"] == true),
+        )?,
+        "show" => show(&app),
+        "reset" | "moved" => {
+            let mut cfg = s.config();
+            let p = if cmd == "reset" {
+                None
+            } else {
+                let w = app.get_webview_window("rec").unwrap();
+                let pos = w.outer_position()?;
+                let size = w.outer_size()?;
+                Some((
+                    pos.x + size.width as i32 / 2,
+                    pos.y + size.height as i32 / 2,
+                ))
+            };
+            *s.pos.lock().unwrap() = p;
+            cfg["overlay_pos"] = json!(p);
+            persist(&app, cfg)?;
+            layout(&app, true)?;
+        }
+        "quit" => {
+            ensure!(s.phase.load(SeqCst) == 0, "현재 작업을 마쳐주세요.");
+            app.exit(0);
+        }
+        _ => anyhow::bail!("알 수 없는 작업"),
+    }
+    Ok(V::Null)
+}
+#[tauri::command]
+async fn rpc(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    cmd: String,
+    arg: Option<V>,
+) -> std::result::Result<V, String> {
+    if window.label() != "main"
+        && !matches!(
+            cmd.as_str(),
+            "state" | "record" | "stop" | "cancel" | "modes" | "save" | "moved" | "test"
+        )
+    {
+        return Err("지원하지 않는 창입니다.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        call(app, cmd, arg.unwrap_or_default()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+fn init() -> Result<(Core, mpsc::Receiver<win::Request>)> {
+    let (db, cfg) = if testing() {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE entries(id INTEGER PRIMARY KEY,stamp REAL,info BLOB,sound BLOB);",
+        )?;
+        (db, store::defaults())
+    } else {
+        store::open(&store::home())?
+    };
+    store::purge(&db, &cfg)?;
+    let pos = serde_json::from_value(cfg["overlay_pos"].clone()).ok();
+    let (keys, rx) = mpsc::channel();
+    audio::runtime()?;
+    let api = server::Server::load(&db)?.map(api::Api::new).transpose()?;
+    let core = Core {
+        cfg: Mutex::new(cfg),
+        db: Mutex::new(db),
+        api: Mutex::new(api),
+        vad: Mutex::new(Some(audio::Vad::new()?)),
+        mode: Mutex::new(V::Null),
+        last: Mutex::new(V::Null),
+        keys,
+        phase: AtomicU8::new(0),
+        editing: AtomicBool::new(false),
+        hooked: AtomicBool::new(false),
+        overlay: AtomicBool::new(false),
+        pos: Mutex::new(pos),
+    };
+    Ok((core, rx))
+}
+fn testing() -> bool {
+    std::env::args().nth(1).as_deref() == Some("--self-test")
+}
+static REPORT: AtomicU8 = AtomicU8::new(0);
+fn report(msg: &str) {
+    if let Ok(p) = std::env::current_exe() {
+        let _ = std::fs::write(p.with_file_name("selftest.txt"), msg);
+    }
+}
+fn main() {
+    if testing() {
+        thread::spawn(|| {
+            thread::sleep(Duration::from_secs(25));
+            report("webview timeout");
+            std::process::exit(2);
+        });
+    }
+
+    if let Err(e) = boot() {
+        if testing() {
+            report(&format!("{e:#}"));
+            std::process::exit(1);
+        }
+        let _ = std::fs::write(store::home().join("startup.log"), e.to_string());
+        rfd::MessageDialog::new()
+            .set_title("Talky")
+            .set_description(format!("시작할 수 없습니다. {e}"))
+            .show();
+    }
+}
+fn boot() -> Result<()> {
+    use tauri::{
+        menu::MenuBuilder,
+        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    };
+    let mut context = tauri::generate_context!();
+    if testing() {
+        context.config_mut().identifier = "org.talkyapp.desktop.test".into();
+    }
+    let (core, rx) = init()?;
+    tauri::Builder::default()
+        .manage(core)
+        .plugin(tauri_plugin_single_instance::init(|a, _, _| show(a)))
+        .invoke_handler(tauri::generate_handler![rpc])
+        .setup(move |app| {
+            let k = win::key(&app.state::<Core>().config());
+            let a = app.handle().clone();
+            if testing() {
+                return Ok(());
+            }
+            win::listen(a.clone(), rx);
+            win::register(&a.state::<Core>(), k);
+            notify(&a);
+            app.get_webview_window("rec")
+                .unwrap()
+                .on_menu_event(|w, e| {
+                    if let Some(i) =
+                        e.id.as_ref()
+                            .strip_prefix("mode-")
+                            .and_then(|n| n.parse::<usize>().ok())
+                    {
+                        let h = w.app_handle().clone();
+                        let mut cfg = h.state::<Core>().config();
+                        if cfg["modes"][i]["id"].is_string() {
+                            cfg["active"] = cfg["modes"][i]["id"].clone();
+                            let _ = persist(&h, cfg);
+                        }
+                    }
+                });
+            let menu = MenuBuilder::new(app)
+                .text("show", "Talky 열기")
+                .text("copy", "최근 결과 복사")
+                .separator()
+                .text("exit", "종료")
+                .build()?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("Talky")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|t, e| {
+                    if matches!(
+                        e,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        show(t.app_handle())
+                    }
+                })
+                .on_menu_event(|a, e| match e.id.as_ref() {
+                    "show" => show(a),
+                    "exit" => {
+                        if a.state::<Core>().phase.load(SeqCst) == 0 {
+                            a.exit(0)
+                        } else {
+                            show(a);
+                            let _ = a.emit("notice", "녹음을 마치거나 취소한 뒤 종료하세요.");
+                        }
+                    }
+                    "copy" => {
+                        let s = a.state::<Core>();
+                        let last = s.last.lock().unwrap().clone();
+                        if let Some(text) = last["text"].as_str() {
+                            let _ = win::clipboard(text.into(), 0, false);
+                        }
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+            let _ = layout(&a, true);
+            if !std::env::args().any(|a| a == "--background") {
+                show(&a);
+            }
+            Ok(())
+        })
+        .on_window_event(|w, ev| {
+            if w.label() == "main" {
+                match ev {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = w.hide();
+                        let a = w.app_handle().clone();
+                        if a.state::<Core>().editing.load(SeqCst) {
+                            thread::spawn(move || {
+                                let _ = call(a, "edit".into(), json!(false));
+                            });
+                        }
+                    }
+                    tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                        if let Some(path) = paths.first() {
+                            if let Err(e) = start(w.app_handle(), Job::File(path.clone())) {
+                                let _ = w.emit("notice", e.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .run(context)?;
+    Ok(())
+}
