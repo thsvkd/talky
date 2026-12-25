@@ -2,7 +2,9 @@ use crate::*;
 #[test]
 #[ignore = "Sends the selected sample to the configured private ASR and correction endpoints"]
 fn timed_public_sample() -> Result<()> {
-    let dll = std::env::current_dir()?.join("target/release/onnxruntime.dll");
+    let dll = std::env::current_dir()?
+        .join("target/release")
+        .join(platform::ORT_LIB);
     ort::init_from(dll.to_string_lossy()).commit()?;
     let server = server::Server::parse(
         json!({"base":std::env::var("TALKY_TEST_URL")?,"token":std::env::var("TALKY_TEST_TOKEN").unwrap_or_default(),"speech":"asr-hq","small":"small","big":"big"}),

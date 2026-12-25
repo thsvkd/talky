@@ -1,0 +1,25 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg"
+    ],
+    "resources": {
+      "target/ort/libonnxruntime.dylib": "libonnxruntime.dylib",
+      "target/ort/ONNX-LICENSE": "ONNX-LICENSE",
+      "target/ort/ONNX-ThirdPartyNotices.txt": "ONNX-ThirdPartyNotices.txt",
+      "LICENSE": "LICENSE",
+      "NOTICE.md": "NOTICE.md",
+      "licenses/Fiber-MIT.txt": "licenses/Fiber-MIT.txt",
+      "assets/LICENSE-Silero": "licenses/LICENSE-Silero",
+      "assets/LICENSE-Lucide.txt": "licenses/LICENSE-Lucide.txt",
+      "web/fonts/LICENSE.txt": "licenses/Pretendard-OFL.txt"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false,
+      "minimumSystemVersion": "14.0"
+    }
+  }
+}

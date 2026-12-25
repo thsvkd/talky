@@ -45,8 +45,6 @@ const names = {
   44: "Print Screen",
   45: "Insert",
   46: "Delete",
-  91: "왼쪽 Win",
-  92: "오른쪽 Win",
   93: "Menu",
   106: "Num *",
   107: "Num +",
@@ -57,8 +55,6 @@ const names = {
   161: "오른쪽 Shift",
   162: "왼쪽 Ctrl",
   163: "오른쪽 Ctrl",
-  164: "왼쪽 Alt",
-  165: "오른쪽 Alt",
   186: ";",
   187: "=",
   188: ",",
@@ -71,15 +67,29 @@ const names = {
   221: "]",
   222: "'",
 };
+// [Alt, Meta] labels follow the operating system's keyboard.
+const modifierNames = () =>
+  ({ macos: ["Option", "Command"], linux: ["Alt", "Super"] })[state?.os] || [
+    "Alt",
+    "Win",
+  ];
 function keyText([m, k] = []) {
+  const [alt, meta] = modifierNames();
+  const side = {
+    91: "왼쪽 " + meta,
+    92: "오른쪽 " + meta,
+    164: "왼쪽 " + alt,
+    165: "오른쪽 " + alt,
+  };
   return !k
     ? "단축키 지정"
     : [
         m & 2 ? "Ctrl" : "",
-        m & 1 ? "Alt" : "",
+        m & 1 ? alt : "",
         m & 4 ? "Shift" : "",
-        m & 8 ? "Win" : "",
-        names[k] ||
+        m & 8 ? meta : "",
+        side[k] ||
+          names[k] ||
           (k >= 112 && k <= 135
             ? "F" + (k - 111)
             : k >= 96 && k <= 105

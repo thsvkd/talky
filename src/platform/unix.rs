@@ -1,0 +1,75 @@
+//! Shared by macOS and Linux: encryption key access and clipboard paste.
+use super::vault::{self, Keyring};
+use anyhow::Result;
+use std::{sync::Mutex, thread, time::Duration};
+
+struct System;
+impl System {
+    fn entry() -> Result<keyring::Entry> {
+        Ok(keyring::Entry::new("org.talkyapp.desktop", "storage-key")?)
+    }
+}
+impl Keyring for System {
+    fn get(&self) -> Result<Option<Vec<u8>>> {
+        match Self::entry()?.get_secret() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn set(&self, key: &[u8]) -> Result<()> {
+        Ok(Self::entry()?.set_secret(key)?)
+    }
+}
+
+pub fn crypt(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
+    static KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+    let mut cached = KEY.lock().unwrap();
+    if cached.is_none() {
+        *cached = Some(if cfg!(test) {
+            vec![1; 32]
+        } else {
+            // The keyring runs its own async runtime, so keep it off ours.
+            thread::spawn(|| vault::key(&crate::store::home(), &System))
+                .join()
+                .map_err(|_| anyhow::anyhow!("키 저장소 오류"))??
+        });
+    }
+    vault::crypt(cached.as_ref().unwrap(), bytes, seal)
+}
+
+/// Returns true when the text was typed into `target`.
+pub fn clipboard(text: String, target: isize, restore: bool) -> Result<bool> {
+    let old = if restore && target != 0 {
+        super::get_text()
+    } else {
+        None
+    };
+    super::set_text(&text)?;
+    if target == 0 || target != super::foreground() {
+        return Ok(false);
+    }
+    for _ in 0..25 {
+        if !super::modifiers_down() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(12))
+    }
+    if super::foreground() != target || super::modifiers_down() {
+        return Ok(false);
+    }
+    // Let the new clipboard owner settle before asking for a paste.
+    thread::sleep(Duration::from_millis(40));
+    if !super::paste() {
+        return Ok(false);
+    }
+    if let Some(t) = old {
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1800));
+            if super::get_text().as_deref() == Some(text.as_str()) {
+                let _ = super::set_text(&t);
+            }
+        });
+    }
+    Ok(true)
+}

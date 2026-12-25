@@ -12,7 +12,7 @@ fn volume(cfg: &Value) -> u64 {
 }
 
 // Both embedded WAVs have a 44-byte header and mono 16-bit PCM.
-// Keep the original start level at 50%. Never change the Windows mixer.
+// Keep the original start level at 50%. Never change the system mixer.
 fn scaled(wav: &[u8], level: u64) -> Vec<u8> {
     let mut data = wav.to_vec();
     for pair in data[44..].as_chunks_mut::<2>().0.iter_mut() {
@@ -28,21 +28,90 @@ pub fn play(cfg: &Value, wav: &'static [u8]) {
     if level == 0 {
         return;
     }
+    let _ = thread::Builder::new()
+        .name("recording-chime".into())
+        .spawn(move || sound(&scaled(wav, level)));
+}
+
+#[cfg(windows)]
+fn sound(data: &[u8]) {
     #[link(name = "winmm")]
     extern "system" {
         fn PlaySoundW(data: *const u16, module: isize, flags: u32) -> i32;
     }
     const SND_MEMORY: u32 = 4;
     const SND_NODEFAULT: u32 = 2;
-    let _ = thread::Builder::new()
-        .name("recording-chime".into())
-        .spawn(move || {
-            let data = scaled(wav, level);
-            // SAFETY: synchronous SND_MEMORY playback keeps the WAV alive until return.
-            unsafe {
-                PlaySoundW(data.as_ptr().cast(), 0, SND_MEMORY | SND_NODEFAULT);
-            }
-        });
+    // SAFETY: synchronous SND_MEMORY playback keeps the WAV alive until return.
+    unsafe {
+        PlaySoundW(data.as_ptr().cast(), 0, SND_MEMORY | SND_NODEFAULT);
+    }
+}
+
+/// Linear resample of the mono chime to the output device's rate.
+#[cfg(any(unix, test))]
+fn resample(wav: &[u8], rate: u32) -> Vec<f32> {
+    let src: Vec<f32> = wav[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|p| f32::from(i16::from_le_bytes(*p)) / 32768.)
+        .collect();
+    let from = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+    let n = src.len() as u64 * u64::from(rate) / u64::from(from);
+    (0..n)
+        .map(|i| {
+            let at = i as f64 * f64::from(from) / f64::from(rate);
+            let j = at as usize;
+            let a = src[j.min(src.len() - 1)];
+            let b = src[(j + 1).min(src.len() - 1)];
+            a + (b - a) * (at - j as f64) as f32
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn sound(data: &[u8]) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    fn run<T: cpal::SizedSample + cpal::FromSample<f32>>(
+        dev: &cpal::Device,
+        cfg: &cpal::StreamConfig,
+        samples: Vec<f32>,
+    ) -> anyhow::Result<()> {
+        let channels = cfg.channels as usize;
+        let length =
+            std::time::Duration::from_secs_f64(samples.len() as f64 / f64::from(cfg.sample_rate.0));
+        let mut next = samples.into_iter();
+        let stream = dev.build_output_stream(
+            cfg,
+            move |out: &mut [T], _| {
+                for frame in out.chunks_mut(channels) {
+                    frame.fill(T::from_sample_(next.next().unwrap_or(0.)));
+                }
+            },
+            |_| {},
+            None,
+        )?;
+        stream.play()?;
+        // Extra time for the device buffer to drain.
+        thread::sleep(length + std::time::Duration::from_millis(250));
+        Ok(())
+    }
+    let play = || -> anyhow::Result<()> {
+        let dev = cpal::default_host()
+            .default_output_device()
+            .ok_or_else(|| anyhow::anyhow!("no output device"))?;
+        let format = dev.default_output_config()?;
+        let cfg = format.config();
+        let samples = resample(data, cfg.sample_rate.0);
+        match format.sample_format() {
+            cpal::SampleFormat::F32 => run::<f32>(&dev, &cfg, samples),
+            cpal::SampleFormat::I16 => run::<i16>(&dev, &cfg, samples),
+            cpal::SampleFormat::U16 => run::<u16>(&dev, &cfg, samples),
+            cpal::SampleFormat::I32 => run::<i32>(&dev, &cfg, samples),
+            f => anyhow::bail!("unsupported output format {f}"),
+        }
+    };
+    let _ = play();
 }
 
 #[cfg(test)]
@@ -81,5 +150,14 @@ mod tests {
             assert!(peak(wav) > 0);
             assert_eq!(peak(&scaled(wav, 100)), 2 * peak(wav));
         }
+    }
+
+    #[test]
+    fn resampling_keeps_duration() {
+        let samples = (START.len() - 44) / 2;
+        // The embedded files are 24 kHz.
+        assert_eq!(resample(START, 24000).len(), samples);
+        assert_eq!(resample(START, 48000).len(), samples * 2);
+        assert!(resample(START, 44100).iter().any(|s| s.abs() > 0.01));
     }
 }

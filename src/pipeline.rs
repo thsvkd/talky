@@ -276,7 +276,7 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
     }
     if target != 0 {
         let paste = cfg["paste"] == true;
-        let ok = win::clipboard(text, if paste { target } else { 0 }, cfg["restore"] == true);
+        let ok = platform::clipboard(text, if paste { target } else { 0 }, cfg["restore"] == true);
         if !matches!(ok, Ok(true)) {
             let _ = app.emit(
                 "notice",

@@ -1,12 +1,13 @@
 {
   "productName": "Talky",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "org.talkyapp.desktop",
   "build": {
     "frontendDist": "web"
   },
   "app": {
     "withGlobalTauri": true,
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -55,7 +56,15 @@
   "bundle": {
     "active": false,
     "icon": [
+      "assets/icon.png",
+      "assets/32x32.png",
+      "assets/128x128.png",
+      "assets/icon.icns",
       "assets/icon.ico"
-    ]
+    ],
+    "license": "MIT",
+    "category": "Utility",
+    "shortDescription": "Korean dictation with your own transcription server",
+    "publisher": "Talky contributors"
   }
 }

@@ -3,11 +3,11 @@ mod api;
 mod audio;
 mod chime;
 mod pipeline;
+mod platform;
 #[cfg(test)]
 mod probe;
 mod server;
 mod store;
-mod win;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value as V};
 use std::{
@@ -25,7 +25,7 @@ struct Core {
     db: Mutex<rusqlite::Connection>,
     api: Mutex<Option<api::Api>>,
     vad: Mutex<Option<audio::Vad>>,
-    keys: mpsc::Sender<win::Request>,
+    keys: mpsc::Sender<platform::Request>,
     phase: AtomicU8,
     hooked: AtomicBool,
     editing: AtomicBool,
@@ -71,12 +71,16 @@ fn layout(app: &AppHandle, reset: bool) -> Result<()> {
     let mini = cfg["mini"] == true;
     let (w, h) = if mini { (145., 40.) } else { (430., 125.) };
     let pos = *s.pos.lock().unwrap();
-    let mouse = rec.cursor_position()?;
+    // Not every desktop reports the pointer.
+    let mouse = rec.cursor_position().ok();
     let mon = match pos {
         Some((x, y)) => rec.monitor_from_point(x as f64, y as f64)?,
         None => None,
     }
-    .or(rec.monitor_from_point(mouse.x, mouse.y)?)
+    .or(match mouse {
+        Some(m) => rec.monitor_from_point(m.x, m.y)?,
+        None => None,
+    })
     .or(rec.primary_monitor()?)
     .context("디스플레이")?;
     let area = mon.work_area();
@@ -105,7 +109,7 @@ fn state(app: &AppHandle) -> V {
     } else {
         s.mode.lock().unwrap().clone()
     };
-    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"overlay":s.overlay.load(SeqCst)})
+    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note()})
 }
 fn notify(app: &AppHandle) {
     let _ = app.emit("state", state(app));
@@ -146,14 +150,14 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
         s.phase.compare_exchange(0, stage, SeqCst, SeqCst).is_ok(),
         "진행 중인 작업을 마쳐주세요."
     );
-    let mut target = if external { win::foreground() } else { 0 };
+    let mut target = if external { platform::foreground() } else { 0 };
     let source = match &job {
         Job::File(p) => p
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
-        Job::Mic(true) => win::appname(target),
+        Job::Mic(true) => platform::appname(target),
         Job::Mic(false) => "Talky".into(),
         _ => "다시 처리".into(),
     };
@@ -215,12 +219,13 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
         "모드 선택 오류"
     );
     let change = new["key"] != old["key"]
-        || (!s.hooked.load(SeqCst) && win::key(&new).1 != 0 && s.editing.load(SeqCst));
+        || (!s.hooked.load(SeqCst) && platform::key(&new).1 != 0 && s.editing.load(SeqCst));
     if change {
         ensure!(s.phase.load(SeqCst) == 0, "녹음을 마친 뒤 변경하세요.");
         ensure!(
-            win::register(&s, win::key(&new)),
-            "다른 앱이 쓰고 있거나 Windows가 예약한 단축키입니다."
+            platform::register(&s, platform::key(&new)),
+            "{}",
+            platform::TAKEN
         );
     }
     {
@@ -273,9 +278,9 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
             );
             s.editing.store(enabled, SeqCst);
             if enabled {
-                win::register(&s, (0, 0));
+                platform::register(&s, (0, 0));
             } else {
-                win::register(&s, win::key(&s.config()));
+                platform::register(&s, platform::key(&s.config()));
                 notify(&app);
             }
         }
@@ -352,7 +357,7 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
             return Ok(json!(api.and_then(|a| a.verify().ok()).unwrap_or(false)));
         }
         "copy" => {
-            win::clipboard(arg.as_str().context("복사할 내용")?.into(), 0, false)?;
+            platform::clipboard(arg.as_str().context("복사할 내용")?.into(), 0, false)?;
         }
         "record" => start(&app, Job::Mic(arg == true))?,
         "cancel" => cancel(&app),
@@ -422,7 +427,7 @@ async fn rpc(
     .await
     .map_err(|e| e.to_string())?
 }
-fn init() -> Result<(Core, mpsc::Receiver<win::Request>)> {
+fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
     let (db, cfg) = if testing() {
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch(
@@ -453,16 +458,57 @@ fn init() -> Result<(Core, mpsc::Receiver<win::Request>)> {
     };
     Ok((core, rx))
 }
+/// `talky --toggle` lets a desktop shortcut drive an already running app.
+#[derive(Debug, PartialEq)]
+enum Command {
+    Show,
+    Toggle,
+    Cancel,
+    Background,
+}
+fn command(args: &[String]) -> Command {
+    let has = |flag: &str| args.iter().skip(1).any(|a| a == flag);
+    if has("--toggle") {
+        Command::Toggle
+    } else if has("--cancel") {
+        Command::Cancel
+    } else if has("--background") {
+        Command::Background
+    } else {
+        Command::Show
+    }
+}
+fn run_command(app: &AppHandle, cmd: Command) {
+    match cmd {
+        Command::Show => show(app),
+        Command::Background => {}
+        Command::Cancel => cancel(app),
+        Command::Toggle => {
+            if app.state::<Core>().phase.load(SeqCst) == 0 {
+                if let Err(e) = start(app, Job::Mic(true)) {
+                    let _ = app.emit("notice", e.to_string());
+                    show(app);
+                }
+            } else {
+                stop(app)
+            }
+        }
+    }
+}
 fn testing() -> bool {
     std::env::args().nth(1).as_deref() == Some("--self-test")
 }
 static REPORT: AtomicU8 = AtomicU8::new(0);
 fn report(msg: &str) {
+    // Windows release builds have no console; installed builds cannot write
+    // next to the executable.
+    println!("{msg}");
     if let Ok(p) = std::env::current_exe() {
         let _ = std::fs::write(p.with_file_name("selftest.txt"), msg);
     }
 }
 fn main() {
+    platform::prepare();
     if testing() {
         thread::spawn(|| {
             thread::sleep(Duration::from_secs(25));
@@ -476,6 +522,7 @@ fn main() {
             report(&format!("{e:#}"));
             std::process::exit(1);
         }
+        let _ = std::fs::create_dir_all(store::home());
         let _ = std::fs::write(store::home().join("startup.log"), e.to_string());
         rfd::MessageDialog::new()
             .set_title("Talky")
@@ -495,16 +542,18 @@ fn boot() -> Result<()> {
     let (core, rx) = init()?;
     tauri::Builder::default()
         .manage(core)
-        .plugin(tauri_plugin_single_instance::init(|a, _, _| show(a)))
+        .plugin(tauri_plugin_single_instance::init(|a, args, _| {
+            run_command(a, command(&args))
+        }))
         .invoke_handler(tauri::generate_handler![rpc])
         .setup(move |app| {
-            let k = win::key(&app.state::<Core>().config());
+            let k = platform::key(&app.state::<Core>().config());
             let a = app.handle().clone();
             if testing() {
                 return Ok(());
             }
-            win::listen(a.clone(), rx);
-            win::register(&a.state::<Core>(), k);
+            platform::listen(a.clone(), rx);
+            platform::register(&a.state::<Core>(), k);
             notify(&a);
             app.get_webview_window("rec")
                 .unwrap()
@@ -532,7 +581,8 @@ fn boot() -> Result<()> {
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Talky")
                 .menu(&menu)
-                .show_menu_on_left_click(false)
+                // Linux trays deliver no click events, only the menu.
+                .show_menu_on_left_click(cfg!(target_os = "linux"))
                 .on_tray_icon_event(|t, e| {
                     if matches!(
                         e,
@@ -559,14 +609,14 @@ fn boot() -> Result<()> {
                         let s = a.state::<Core>();
                         let last = s.last.lock().unwrap().clone();
                         if let Some(text) = last["text"].as_str() {
-                            let _ = win::clipboard(text.into(), 0, false);
+                            let _ = platform::clipboard(text.into(), 0, false);
                         }
                     }
                     _ => {}
                 })
                 .build(app)?;
             let _ = layout(&a, true);
-            if !std::env::args().any(|a| a == "--background") {
+            if command(&std::env::args().collect::<Vec<_>>()) == Command::Show {
                 show(&a);
             }
             Ok(())
@@ -595,6 +645,26 @@ fn boot() -> Result<()> {
                 }
             }
         })
-        .run(context)?;
+        .build(context)?
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                show(_app);
+            }
+        });
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_line() {
+        let parse = |a: &[&str]| command(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(parse(&["talky"]), Command::Show);
+        assert_eq!(parse(&["talky", "--toggle"]), Command::Toggle);
+        assert_eq!(parse(&["talky", "--cancel"]), Command::Cancel);
+        assert_eq!(parse(&["talky", "--background"]), Command::Background);
+        // The program path is not a flag.
+        assert_eq!(parse(&["--toggle"]), Command::Show);
+    }
 }

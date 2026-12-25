@@ -11,10 +11,20 @@ use symphonia::core::{
     meta::MetadataOptions,
     probe::Hint,
 };
+/// Next to the executable, or where the Linux package and the Mac bundle
+/// put resources.
+pub fn runtime_path() -> Result<std::path::PathBuf> {
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().context("실행 경로")?;
+    let name = crate::platform::ORT_LIB;
+    ["", "../lib/Talky", "../Resources"]
+        .iter()
+        .map(|p| dir.join(p).join(name))
+        .find(|p| p.exists())
+        .with_context(|| format!("{name} 파일이 필요합니다."))
+}
 pub fn runtime() -> Result<()> {
-    let dll = std::env::current_exe()?.with_file_name("onnxruntime.dll");
-    ensure!(dll.exists(), "onnxruntime.dll이 필요합니다.");
-    ort::init_from(dll.to_string_lossy()).commit()?;
+    ort::init_from(runtime_path()?.to_string_lossy()).commit()?;
     Ok(())
 }
 pub struct Vad {

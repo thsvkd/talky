@@ -19,7 +19,7 @@ pwsh -NoProfile -File scripts/check.ps1
 
 | 변경 대상 | 시작 지점 | 검증할 동작 |
 | --- | --- | --- |
-| 단축키와 붙여넣기 | [win.rs](src/win.rs) | 길게 누르기, 짧게 누르기, 창 전환, 클립보드 복원 |
+| 단축키와 붙여넣기 | [win.rs](src/platform/mod.rs) | 길게 누르기, 짧게 누르기, 창 전환, 클립보드 복원 |
 | 녹음과 효과음 | [audio.rs](src/audio.rs), [chime.rs](src/chime.rs) | 장치 오류, 음소거, 마이크 종료 이후 재생 |
 | 중간 전사와 취소 | [pipeline.rs](src/pipeline.rs) | 남은 음성 처리, 취소 후 붙여넣기 방지 |
 | 서버 설정과 요청 | [server.rs](src/server.rs), [api.rs](src/api.rs) | 기본 주소 검증, 키 비노출, 말투와 숫자 보호 |

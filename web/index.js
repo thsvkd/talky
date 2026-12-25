@@ -215,7 +215,8 @@ function settings() {
       state.hooked
         ? "다른 앱에서 누르고 말한 뒤 떼세요"
         : cfg.key.length
-          ? "다른 앱에서 사용 중입니다. 해제되면 자동으로 연결합니다."
+          ? state.hotkeyNote ||
+          "다른 앱에서 사용 중입니다. 해제되면 자동으로 연결합니다."
           : "버튼을 눌러 지정하세요",
       action("key", esc(keyText(cfg.key)), "keyboard", "btn"),
     ) +
@@ -255,7 +256,7 @@ function settings() {
     "<h2>기록 및 개인정보</h2>" +
     item(
       "새 기록 저장",
-      "이 Windows 계정으로 암호화합니다",
+      "이 사용자 계정으로 암호화합니다",
       choice("keep", [
         [0, "저장 안 함"],
         [1, "텍스트만"],
