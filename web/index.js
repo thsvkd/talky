@@ -278,8 +278,8 @@ function settings() {
       ]),
     ) +
     item(
-      "전사 및 교정 서버",
-      "녹음과 교정할 텍스트를 지정한 서버로 보냅니다",
+      "전사 및 교정 서비스",
+      "녹음과 교정할 텍스트를 선택한 서비스로 보냅니다",
       action(
         "server",
         state.configured ? "서버 변경" : "서버 연결",
@@ -330,26 +330,101 @@ async function reload() {
   render();
 }
 async function serverEditor() {
-  const v = await api("server");
-  const field = (key, label, example, required = true) =>
-    `<label>${label}<input name="${key}" type="${key === "token" ? "password" : "text"}" value="${esc(v?.[key])}" placeholder="${example}" ${required ? "required" : ""}></label>`;
+  const { config, stt, llm } = await api("server");
+  const v = {
+    stt_provider: "openai",
+    llm_provider: "off",
+    ...config,
+  };
+  const provider = (list, id) => list.find((p) => p.id === id);
+  const input = (key, label, example = "", type = "text") =>
+    `<label>${label}<input name="${key}" type="${type}" value="${esc(v[key])}" placeholder="${esc(example)}"></label>`;
+  const select = (key, label, list) =>
+    `<label>${label}<select name="${key}">${list.map((p) => opt(p.id, p.label, v[key])).join("")}</select></label>`;
+  const secret = (key, label, same, custom) =>
+    input(
+      key,
+      label,
+      custom
+        ? "저장할 때마다 다시 입력 · 비우면 인증 없이 연결"
+        : same
+          ? "저장된 키를 유지하려면 비워 두세요"
+          : "",
+      "password",
+    );
+  const fields = () => {
+    const s = provider(stt, v.stt_provider),
+      l = provider(llm, v.llm_provider),
+      custom = s.id === "custom",
+      sameStt = config?.stt_provider === s.id,
+      sameLlm = config?.llm_provider === l.id;
+    return (
+      select("stt_provider", "전사 서비스", stt) +
+      (s.note ? `<small>${esc(s.note)}</small>` : "") +
+      (s.base
+        ? ""
+        : input(
+            "stt_base",
+            custom ? "API 기본 주소" : "서비스 주소",
+            custom ? "https://example.org/v1" : "https://…",
+          )) +
+      secret(
+        "stt_key",
+        s.id === "rtzr" ? "Client ID" : "API 키",
+        sameStt,
+        custom,
+      ) +
+      (s.id === "rtzr"
+        ? secret("stt_secret", "Client Secret", sameStt)
+        : "") +
+      (s.id === "azure" || s.id === "clova"
+        ? ""
+        : input("stt_model", "전사 모델 ID", s.model || "whisper-1")) +
+      select("llm_provider", "교정 서비스", llm) +
+      (l.id === "off"
+        ? ""
+        : (l.base
+            ? ""
+            : input(
+                "llm_base",
+                custom ? "교정 API 기본 주소 (비우면 전사 서버 사용)" : "교정 API 기본 주소",
+                "https://example.org/v1",
+              )) +
+          secret(
+            "llm_key",
+            l.id === s.id && !custom
+              ? "교정 API 키 (비우면 전사 키 사용)"
+              : "교정 API 키",
+            sameLlm,
+            l.id === "custom",
+          ) +
+          input("small", "기본 교정 모델 ID", l.model || "small") +
+          input("big", "고급 교정 모델 ID", "비우면 기본 모델 사용"))
+    );
+  };
   dialog(
-    "서버 설정",
+    "서비스 설정",
     `<form autocomplete="off" class="stack">
- <small>이 서버로 녹음과 교정할 텍스트가 전송됩니다. 신뢰하는 서버만 연결하세요.</small>
- ${field("base", "API 기본 주소", "https://example.org/v1")}
- ${field("speech", "전사 모델 ID", "whisper-1")}
- ${field("small", "기본 교정 모델 ID", "small")}
- ${field("big", "고급 교정 모델 ID", "비우면 기본 모델 사용", false)}
- ${field("token", "API 키", "저장할 때마다 다시 입력 · 비우면 인증 없이 연결", false)}
- <div class="actions">${v ? action("disconnect", "연결 삭제") : ""}<button type="submit" class="primary">저장하고 확인</button></div></form>`,
+ <small>녹음은 전사 서비스로, 교정할 텍스트는 교정 서비스로 전송됩니다. 용어 사전도 함께 보낼 수 있습니다. 신뢰하는 곳만 연결하세요.</small>
+ <div class="stack" id="fields">${fields()}</div>
+ <div class="actions">${config ? action("disconnect", "연결 삭제") : ""}<button type="submit" class="primary">저장하고 확인</button></div></form>`,
   );
   const form = $("form", D);
+  form.onchange = (e) => {
+    const key = e.target.name;
+    if (key !== "stt_provider" && key !== "llm_provider") return;
+    Object.assign(v, Object.fromEntries(new FormData(form)));
+    // Another service has its own models and address.
+    for (const name of key === "stt_provider"
+      ? ["stt_base", "stt_model", "stt_key", "stt_secret"]
+      : ["llm_base", "small", "big", "llm_key"])
+      v[name] = (config?.[key] === v[key] && config[name]) || "";
+    $("#fields", D).innerHTML = fields();
+    $(`[name=${key}]`, D).focus();
+  };
   form.onsubmit = async (e) => {
     e.preventDefault();
-    const values = Object.fromEntries(new FormData(form));
-    if (!values.big.trim()) values.big = values.small;
-    await api("configure", values);
+    await api("configure", Object.fromEntries(new FormData(form)));
     D.close();
     update(await api("state"));
     await verify();
@@ -737,7 +812,7 @@ async function boot() {
     )
       return api("test", "error");
     await serverEditor();
-    if (!$("input[name=token]", D) || $("input[name=token]", D).value)
+    if (!$("input[name=stt_key]", D) || $("input[name=stt_key]", D).value)
       throw Error("server form");
     D.close();
     await document.fonts.load("500 15px Talky", "받아쓰기");

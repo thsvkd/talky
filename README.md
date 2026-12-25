@@ -2,7 +2,7 @@
   <img src="web/talky.svg" width="64" alt="">
   <h1>Talky · 토키</h1>
   <p>Windows, macOS, Linux에서 단축키로 시작하는 한국어 받아쓰기</p>
-  <p><a href="docs/english.md">English</a> · <a href="docs/guide.md">사용법</a> · <a href="docs/server.md">서버 연결</a> · <a href="docs/troubleshooting.md">문제 해결</a> · <a href="CONTRIBUTING.md">기여하기</a></p>
+  <p><a href="docs/english.md">English</a> · <a href="docs/guide.md">사용법</a> · <a href="docs/server.md">서비스 연결</a> · <a href="docs/troubleshooting.md">문제 해결</a> · <a href="CONTRIBUTING.md">기여하기</a></p>
 </div>
 
 메모장이나 채팅창에 커서를 두고 단축키(기본 <kbd>F9</kbd>, macOS는 오른쪽 <kbd>Option</kbd>)를 누른 채 말하세요. 키를 놓으면 토키가 받아쓴 문장을 원래 입력창에 붙여넣습니다. 녹음 중에는 작은 창에 파형이 표시됩니다.
@@ -10,7 +10,7 @@
 ![Talky의 받아쓰기 화면. 기본 마이크와 자연스럽게 모드를 선택한 예시](docs/dictation.png)
 
 > [!IMPORTANT]
-> **지원 환경은 Windows x64, macOS 14 이상(Apple Silicon), Linux x64와 arm64입니다.** 전사와 교정에 사용할 OpenAI 호환 서버를 직접 준비해야 합니다. 음성 구간은 PC에서 감지하고, 녹음 도중에도 지정한 서버로 음성을 보냅니다. [전송 및 보관 범위](docs/privacy.md)를 먼저 확인하세요.
+> **지원 환경은 Windows x64, macOS 14 이상(Apple Silicon), Linux x64와 arm64입니다.** 전사 서비스의 API 키 또는 OpenAI 호환 서버가 필요합니다. 음성 구간은 PC에서 감지하고, 녹음한 음성은 선택한 서비스로 보냅니다. 직접 입력한 서버에는 녹음 도중에도 보냅니다. [전송 및 보관 범위](docs/privacy.md)를 먼저 확인하세요.
 
 ## 말투를 얼마나 다듬을지 선택하세요
 
@@ -72,9 +72,16 @@ sudo ./scripts/linux-deps.sh   # Linux에서만
 
 Windows에서는 PowerShell 7에서 `pwsh -NoProfile -File scripts/check.ps1`을 실행합니다. 처음 빌드할 때 Rust 의존성과 ONNX Runtime을 내려받습니다. 마지막에 `OK Tauri main + overlay, Pretendard, IPC, VAD`가 표시되면 자체 검사를 통과한 것입니다. 설치 파일까지 만들려면 [Tauri CLI](https://v2.tauri.app/reference/cli/)를 설치하고 `./scripts/check.sh bundle`을 실행합니다.
 
-### 2. 서버 연결
+### 2. 서비스 연결
 
-처음 실행하면 **API 기본 주소**, **전사 모델 ID**, **기본 교정 모델 ID**를 입력하세요. 인증이 필요하면 API 키도 입력합니다. 세 API가 같은 기본 주소 아래에 있어야 합니다. [설정 화면과 요청 예시](docs/server.md)에서 서버가 맞는지 확인하세요.
+처음 실행하면 **전사 서비스**를 고르고 API 키를 입력하세요. 교정이 필요하면 **교정 서비스**도 고릅니다. 기본값은 **교정 안 함**입니다.
+
+| 단계 | 고를 수 있는 서비스 |
+| --- | --- |
+| 전사 | OpenAI, Groq, Together AI, Mistral, Deepgram, ElevenLabs, AssemblyAI, Google Gemini, Azure AI Speech, NAVER CLOVA Speech, 리턴제로 RTZR, 직접 입력(OpenAI 호환) |
+| 교정 | OpenAI, Groq, Together AI, Mistral, Google Gemini, 직접 입력(OpenAI 호환) |
+
+서비스별로 입력할 값과 확인 범위는 [서비스 연결](docs/server.md)에 있습니다.
 
 ### 3. 입력창에서 확인
 
@@ -88,7 +95,7 @@ Windows에서는 PowerShell 7에서 `pwsh -NoProfile -File scripts/check.ps1`을
 
 - 마이크 녹음은 한 번에 **5분**, 파일은 **30분**까지 지원합니다.
 - 기본값은 **텍스트와 녹음 30일 보관**입니다. 설정에서 저장 안 함, 텍스트만, 기간 지정, 무제한을 선택할 수 있습니다.
-- 녹음 도중 전사를 시작할 수 있습니다. 키를 놓은 뒤에도 남은 음성을 전사하고 교정하는 데 시간이 걸릴 수 있습니다.
+- 직접 입력한 서버에는 녹음 도중 전사를 시작합니다. 다른 서비스에는 녹음이 끝난 뒤 한 번에 보냅니다. 키를 놓은 뒤에도 남은 음성을 전사하고 교정하는 데 시간이 걸릴 수 있습니다.
 - 다른 창으로 이동하면 자동 붙여넣기를 건너뛰고 결과를 클립보드에 남깁니다. Linux Wayland는 앱이 현재 창을 알 수 없으므로, 붙여넣는 시점에 초점이 있는 창에 입력합니다. 앱별 모드도 Wayland에서는 적용되지 않습니다.
 
 ## 더 알아보기

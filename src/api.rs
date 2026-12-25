@@ -1,74 +1,78 @@
-use crate::{audio, server::Server};
+use crate::{providers, server::Server};
 use anyhow::{ensure, Context, Result};
 use regex::Regex;
-use reqwest::blocking::{
-    multipart::{Form, Part},
-    Client,
-};
+use reqwest::blocking::Client;
 use serde_json::{json, Value as V};
-use std::{sync::Arc, thread, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 #[derive(Clone)]
-pub struct Api(Client, pub Arc<Server>);
+pub struct Api {
+    client: Client,
+    pub server: Arc<Server>,
+    token: Arc<Mutex<Option<(String, u64)>>>,
+    words: Arc<Vec<String>>,
+}
 impl Api {
     pub fn new(server: Server) -> Result<Self> {
-        Ok(Self(server.client()?, Arc::new(server)))
+        Ok(Self {
+            client: server.client()?,
+            server: Arc::new(server),
+            token: Arc::default(),
+            words: Arc::default(),
+        })
+    }
+    /// The vocabulary to send along with the audio.
+    pub fn with_words(mut self, cfg: &V) -> Self {
+        self.words = Arc::new(
+            cfg["words"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|w| w.as_str().map(str::to_owned))
+                .collect(),
+        );
+        self
+    }
+    /// Only your own server receives audio while you are still speaking:
+    /// hosted services bill every request.
+    pub fn live(&self) -> bool {
+        self.server.stt_provider == "custom"
     }
     pub fn verify(&self) -> Result<bool> {
-        let r: V = self
-            .0
-            .get(self.1.endpoint("models"))
-            .timeout(Duration::from_secs(7))
-            .send()?
-            .error_for_status()?
-            .json()?;
-        Ok([self.1.small.as_str(), self.1.speech.as_str()]
-            .iter()
-            .all(|x| {
-                r["data"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v["id"] == *x))
-            }))
+        let s = &self.server;
+        if !providers::check(&self.client, s, &self.token)? {
+            return Ok(false);
+        }
+        if s.llm_provider == "off" {
+            return Ok(true);
+        }
+        let mut r = self
+            .client
+            .get(format!("{}/models", s.llm_base))
+            .timeout(Duration::from_secs(7));
+        if !s.llm_key.is_empty() {
+            r = r.bearer_auth(&s.llm_key);
+        }
+        let r = r.send()?.error_for_status()?;
+        // Hosted lists differ in shape; reaching one already proves the key.
+        if s.llm_provider != "custom" {
+            return Ok(true);
+        }
+        let list: V = r.json()?;
+        Ok(list["data"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v["id"] == s.small.as_str())))
     }
     pub fn transcribe(&self, samples: &[i16]) -> Result<String> {
-        let b = audio::wav(samples);
-        for attempt in 0..2 {
-            let form = Form::new()
-                .part(
-                    "file",
-                    Part::bytes(b.clone())
-                        .file_name("input.wav")
-                        .mime_str("audio/wav")?,
-                )
-                .text("model", self.1.speech.clone())
-                .text("language", "ko")
-                .text("response_format", "json");
-            match self
-                .0
-                .post(self.1.endpoint("audio/transcriptions"))
-                .multipart(form)
-                .send()
-                .and_then(|v| v.error_for_status())
-            {
-                Ok(r) => {
-                    let data: V = r.json()?;
-                    let text = data["text"].as_str().context("전사 응답 오류")?.trim();
-                    ensure!(!text.is_empty(), "음성을 찾을 수 없습니다.");
-                    return Ok(text.into());
-                }
-                Err(e)
-                    if attempt == 0
-                        && e.status()
-                            .is_none_or(|n| n.as_u16() == 429 || n.is_server_error()) =>
-                {
-                    thread::sleep(Duration::from_millis(450))
-                }
-                Err(e) => anyhow::bail!(
-                    "전사 서버 연결 실패 {}",
-                    e.status().map(|x| x.to_string()).unwrap_or_default()
-                ),
-            }
-        }
-        anyhow::bail!("전사 실패")
+        providers::transcribe(
+            &self.client,
+            &self.server,
+            &self.token,
+            samples,
+            &self.words,
+        )
     }
     fn chat(&self, text: &str, mode: &V, cfg: &V) -> Result<String> {
         let words = cfg["words"]
@@ -84,17 +88,40 @@ impl Api {
             words
         );
         let n = text.chars().count();
-        let body = json!({"temperature":0,"model":if mode["model"]=="big" {&self.1.big}else{&self.1.small},"max_tokens":4096.min(96+n*2),"chat_template_kwargs":{"enable_thinking":false},"messages":[{"role":"system","content":prompt},{"role":"user","content":format!("<transcript>{text}</transcript>")}]});
-        let data: V = self
-            .0
-            .post(self.1.endpoint("chat/completions"))
-            .timeout(Duration::from_secs(24.min(4 + n as u64 / 100)))
-            .json(&body)
-            .send()?
-            .error_for_status()?
-            .json()?;
+        let server = &self.server;
+        let model = if mode["model"] == "big" {
+            &server.big
+        } else {
+            &server.small
+        };
+        let body = providers::chat_body(
+            &server.llm_provider,
+            model,
+            4096.min(96 + n * 2),
+            json!([{"role":"system","content":prompt},{"role":"user","content":format!("<transcript>{text}</transcript>")}]),
+        );
+        // Hosted reasoning models need a little longer to answer at all.
+        let floor = if server.llm_provider == "custom" {
+            4
+        } else {
+            8
+        };
+        let mut request = self
+            .client
+            .post(format!("{}/chat/completions", server.llm_base))
+            .timeout(Duration::from_secs(24.min(floor + n as u64 / 100)))
+            .json(&body);
+        if !server.llm_key.is_empty() {
+            request = request.bearer_auth(&server.llm_key);
+        }
+        let data: V = request.send()?.error_for_status()?.json()?;
         let ch = &data["choices"][0];
-        ensure!(ch["finish_reason"] == "stop", "미완료");
+        // Together may report the model's own end token instead.
+        let done = &ch["finish_reason"];
+        ensure!(
+            done == "stop" || done == "eos" && server.llm_provider == "together",
+            "미완료"
+        );
         Ok(normalize(
             ch["message"]["content"]
                 .as_str()
@@ -109,6 +136,8 @@ impl Api {
         let text = normalize(raw);
         let (out, state) = if m["kind"] == "quick" {
             (text, "용어 적용")
+        } else if self.server.llm_provider == "off" {
+            (text, "교정 꺼짐")
         } else if text.chars().count() < 6 {
             (text, "짧은 입력")
         } else {

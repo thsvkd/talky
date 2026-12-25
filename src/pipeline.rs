@@ -102,7 +102,10 @@ pub fn stream(
                 gap += 1
             }
             let n = (pos - off) / 512;
-            if voice >= 6 && ((n >= 250 && gap >= 17) || (n >= 500 && gap >= 10) || n >= 1875) {
+            if api.live()
+                && voice >= 6
+                && ((n >= 250 && gap >= 17) || (n >= 500 && gap >= 10) || n >= 1875)
+            {
                 if let Some(t) = partial.take() {
                     let (tx, rx) = mpsc::channel();
                     let _ = tx.send(Ok(t));
@@ -113,7 +116,8 @@ pub fn stream(
                 off = pos;
                 gap = 0;
                 voice = 0;
-            } else if voice >= 6
+            } else if api.live()
+                && voice >= 6
                 && gap == 7
                 && (50..600).contains(&n)
                 && (last == 0 || pos as i64 - last >= 125 * 512)
@@ -175,7 +179,13 @@ pub fn stream(
         }
     }
     for job in jobs {
-        ready.push(join(job, core).unwrap_or_default())
+        let part = join(job, core);
+        // A hosted service got the whole recording: report its error, don't pay twice.
+        ready.push(if api.live() {
+            part.unwrap_or_default()
+        } else {
+            part?
+        })
     }
     ensure!(core.phase.load(SeqCst) != 3, "취소");
     let raw = if ready.iter().any(String::is_empty) {
@@ -188,7 +198,10 @@ pub fn stream(
 pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Result<V> {
     let s = app.state::<Core>();
     let client = s.api.lock().unwrap().clone();
-    let api = client.as_ref().context("개인 서버 전용 키를 확인하세요.")?;
+    let api = client
+        .context("설정에서 전사 서비스를 연결하세요.")?
+        .with_words(&cfg);
+    let api = &api;
     let live_job = matches!(job, Job::Mic(_));
     let start = Instant::now();
     let (samples, raw, end) = match job {

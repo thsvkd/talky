@@ -6,6 +6,7 @@ mod pipeline;
 mod platform;
 #[cfg(test)]
 mod probe;
+mod providers;
 mod server;
 mod store;
 use anyhow::{ensure, Context, Result};
@@ -330,19 +331,15 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
         }
         "devices" => return Ok(json!(audio::devices())),
         "server" => {
-            return Ok(s
-                .api
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|a| a.1.public())
-                .unwrap_or_default())
+            let config = s.api.lock().unwrap().as_ref().map(|a| a.server.public());
+            return Ok(json!({"config":config,"stt":providers::STT,"llm":providers::LLM}));
         }
         "configure" => {
             ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
-            let profile = server::Server::parse(arg)?;
+            let old = s.api.lock().unwrap().as_ref().map(|a| a.server.clone());
+            let profile = server::Server::merge(arg, old.as_deref())?;
             let new_client = api::Api::new(profile)?;
-            new_client.1.save(&s.db.lock().unwrap())?;
+            new_client.server.save(&s.db.lock().unwrap())?;
             *s.api.lock().unwrap() = Some(new_client);
             notify(&app);
         }

@@ -6,7 +6,7 @@ Hold the hotkey (**F9**, or **right Option** on macOS), speak Korean, then relea
 
 ![Talky with a sample Korean transcript](dictation.png)
 
-Talky is a desktop client for Windows x64, macOS 14+ (Apple Silicon) and Linux x64/arm64, built with Rust and Tauri 2. Its interface is in Korean. Voice activity detection runs on your PC. **You supply the transcription and chat models through one OpenAI-compatible API base URL.** Audio may be sent during recording, even if you cancel later.
+Talky is a desktop client for Windows x64, macOS 14+ (Apple Silicon) and Linux x64/arm64, built with Rust and Tauri 2. Its interface is in Korean. Voice activity detection runs on your PC. **Bring an API key for a transcription service (OpenAI, Groq, Together AI, Mistral, Deepgram, ElevenLabs, AssemblyAI, Google Gemini, Azure AI Speech, NAVER CLOVA Speech or RTZR) or your own OpenAI-compatible server.** Correction by a chat model is optional. The hosted integrations follow each provider's documentation and have not been exercised with real keys. With your own server, audio may be sent during recording, even if you cancel later.
 
 ## Install
 
@@ -28,7 +28,7 @@ On Windows run `pwsh -NoProfile -File scripts/check.ps1` instead. The scripts do
 
 ## Connect and try it
 
-Enter the base URL, speech model ID, default chat model ID and optional API key. Use HTTPS except for loopback. The optional second chat model defaults to the first. **Re-enter the key each time you save** or the next requests will omit authentication.
+Pick a **전사 서비스** (transcription service) and enter its key, then optionally a **교정 서비스** (correction service). For your own server, enter the base URL and model IDs; use HTTPS except for loopback, and **re-enter the key each time you save** or the next requests will omit authentication. Hosted services keep the saved key when the field is left blank.
 
 | Endpoint relative to the base | Required behavior |
 | --- | --- |
