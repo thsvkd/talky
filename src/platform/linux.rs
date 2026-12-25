@@ -66,6 +66,16 @@ pub fn overlay(window: &tauri::WebviewWindow) {
         w.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
     }
 }
+/// GTK leaves a fixed window at its 200×200 default and ignores set_size.
+pub fn resize(window: &tauri::WebviewWindow, width: f64, height: f64) {
+    use gtk::prelude::WidgetExt;
+    let w = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(w) = w.gtk_window() {
+            w.set_size_request(width as i32, height as i32);
+        }
+    });
+}
 /// labwc takes the keyboard away from the target while the overlay is mapped,
 /// and gives it back once it is gone. So hide it before pasting.
 pub fn release_focus(app: &tauri::AppHandle) {

@@ -326,6 +326,7 @@ pub fn get_primary() -> Option<String> {
 }
 pub fn set_primary(_: &str) {}
 pub fn overlay(_: &tauri::WebviewWindow) {}
+pub fn resize(_: &tauri::WebviewWindow, _: f64, _: f64) {}
 pub fn release_focus(_: &tauri::AppHandle) {}
 pub fn hotkey_note() -> String {
     if trusted(false) {

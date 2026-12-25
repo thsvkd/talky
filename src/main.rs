@@ -120,6 +120,7 @@ fn layout(app: &AppHandle, reset: bool) -> Result<()> {
     if reset || !rec.is_visible()? {
         s.dragged.store(false, SeqCst);
         rec.set_size(LogicalSize::new(w, h))?;
+        platform::resize(&rec, w, h);
         if mac {
             rec.set_position(tauri::LogicalPosition::new(point.0, point.1))?;
         } else {

@@ -120,6 +120,7 @@ pub fn esc_cancels() -> bool {
     true
 }
 pub fn overlay(_: &tauri::WebviewWindow) {}
+pub fn resize(_: &tauri::WebviewWindow, _: f64, _: f64) {}
 pub fn release_focus(_: &tauri::AppHandle) {}
 pub fn hotkey_note() -> String {
     String::new()
