@@ -1,5 +1,7 @@
 use crate::*;
 use std::{io::Cursor, sync::mpsc};
+/// A press with nothing said is not a failure worth reporting loudly.
+pub const NO_VOICE: &str = "음성이 감지되지 않았습니다.";
 type Pending = mpsc::Receiver<Result<String>>;
 fn send(api: &api::Api, a: &[i16]) -> Pending {
     let api = api.clone();
@@ -171,7 +173,7 @@ pub fn stream(
     ensure!(core.phase.load(SeqCst) != 3, "취소");
     ensure!(
         voice >= 2 || !jobs.is_empty() || !ready.is_empty(),
-        "음성이 감지되지 않았습니다."
+        NO_VOICE
     );
     let tiny = off > 0 && voice > 0 && samples.len() - off < 13 * 512;
     if tiny {
@@ -203,6 +205,10 @@ pub fn stream(
     };
     Ok((raw, end))
 }
+pub fn silent(e: &anyhow::Error) -> bool {
+    let text = e.to_string();
+    text == NO_VOICE || text == providers::NO_SPEECH
+}
 /// Store a recording that could not be transcribed, so it can be tried again.
 fn keep_failed(
     app: &AppHandle,
@@ -212,6 +218,9 @@ fn keep_failed(
     e: anyhow::Error,
 ) -> anyhow::Error {
     let keep = s.config()["keep"].as_u64().unwrap_or(0);
+    if silent(&e) {
+        return e;
+    }
     // Under a second holds nothing worth sending again.
     if keep != 2 || samples.len() < 16000 || s.phase.load(SeqCst) == 3 {
         return e;

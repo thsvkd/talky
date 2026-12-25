@@ -77,43 +77,54 @@ fn layout(app: &AppHandle, reset: bool) -> Result<()> {
     let pos = *s.pos.lock().unwrap();
     // Not every desktop reports the pointer.
     let mouse = rec.cursor_position().ok();
-    // Not monitor_from_point: it takes logical coordinates on macOS and GTK,
-    // and these are physical.
+    // macOS places monitors in logical points, each scaled differently there
+    // in physical terms; elsewhere physical pixels form one space. Not
+    // monitor_from_point: it takes logical coordinates on macOS and GTK.
+    let mac = cfg!(target_os = "macos");
+    let unit = |m: &tauri::Monitor| if mac { m.scale_factor() } else { 1. };
     let screens = rec.available_monitors()?;
-    let at = |x: i32, y: i32| {
+    let at = |x: f64, y: f64| {
         screens.iter().find(|m| {
-            let (p, size) = (m.position(), m.size());
-            (p.x..p.x + size.width as i32).contains(&x)
-                && (p.y..p.y + size.height as i32).contains(&y)
+            let (p, size, u) = (m.position(), m.size(), unit(m));
+            let (left, top) = (p.x as f64 / u, p.y as f64 / u);
+            (left..left + size.width as f64 / u).contains(&x)
+                && (top..top + size.height as f64 / u).contains(&y)
         })
     };
+    let primary = rec.primary_monitor()?;
+    // The pointer is reported in the primary monitor's scale.
+    let base = primary.as_ref().map_or(1., unit);
     let mon = pos
-        .and_then(|(x, y)| at(x, y))
-        .or(mouse.and_then(|m| at(m.x as i32, m.y as i32)))
+        .and_then(|(x, y)| at(x as f64, y as f64))
+        .or(mouse.and_then(|m| at(m.x / base, m.y / base)))
         .cloned()
-        .or(rec.primary_monitor()?)
+        .or(primary)
         .context("디스플레이")?;
     let area = mon.work_area();
-    let scale = mon.scale_factor();
-    let (left, top) = (area.position.x, area.position.y);
-    let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);
+    let u = unit(&mon);
+    let scale = mon.scale_factor() / u;
+    let (left, top) = (
+        (area.position.x as f64 / u) as i32,
+        (area.position.y as f64 / u) as i32,
+    );
+    let (right, bottom) = (
+        left + (area.size.width as f64 / u) as i32,
+        top + (area.size.height as f64 / u) as i32,
+    );
     let (width, height) = ((w * scale) as i32, (h * scale) as i32);
     let (x, y) = pos.unwrap_or(((left + right) / 2, bottom - (44. * scale) as i32));
-    let point = PhysicalPosition::new(
+    let point = (
         (x - width / 2).clamp(left, (right - width).max(left)),
         (y - height / 2).clamp(top, (bottom - height).max(top)),
     );
     if reset || !rec.is_visible()? {
         s.dragged.store(false, SeqCst);
         rec.set_size(LogicalSize::new(w, h))?;
-        // macOS would convert a physical point with the current monitor's scale.
-        #[cfg(target_os = "macos")]
-        rec.set_position(tauri::LogicalPosition::new(
-            point.x as f64 / scale,
-            point.y as f64 / scale,
-        ))?;
-        #[cfg(not(target_os = "macos"))]
-        rec.set_position(point)?;
+        if mac {
+            rec.set_position(tauri::LogicalPosition::new(point.0, point.1))?;
+        } else {
+            rec.set_position(PhysicalPosition::new(point.0, point.1))?;
+        }
         rec.show()?;
     }
     Ok(())
@@ -224,7 +235,7 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
                 Err(e) => {
                     // The notice lives in the main window, which is hidden
                     // while dictating into another app.
-                    if external {
+                    if external && !pipeline::silent(&e) {
                         show(&app);
                     }
                     let _ = app.emit("notice", e.to_string());
@@ -681,8 +692,16 @@ fn boot() -> Result<()> {
                 if let Some(s) = w.try_state::<Core>() {
                     if w.label() == "rec" && s.dragged.load(SeqCst) {
                         if let Ok(size) = w.outer_size() {
-                            *s.pos.lock().unwrap() =
-                                Some((at.x + size.width as i32 / 2, at.y + size.height as i32 / 2));
+                            // Stored in the same space layout() reads.
+                            let u = if cfg!(target_os = "macos") {
+                                w.scale_factor().unwrap_or(1.)
+                            } else {
+                                1.
+                            };
+                            *s.pos.lock().unwrap() = Some((
+                                ((at.x as f64 + size.width as f64 / 2.) / u) as i32,
+                                ((at.y as f64 + size.height as f64 / 2.) / u) as i32,
+                            ));
                             *s.moved.lock().unwrap() = Some(Instant::now());
                         }
                     }

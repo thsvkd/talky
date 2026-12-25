@@ -215,6 +215,7 @@ fn tap(state: Arc<Mutex<State>>) -> Option<CFRunLoop> {
                         unsafe { CGEventTapEnable(p, true) }
                     }
                     state.lock().unwrap().down.clear();
+                    state.lock().unwrap().swallow.clear();
                     return CallbackResult::Keep;
                 }
                 handle(&state, kind, event)
@@ -298,6 +299,7 @@ impl Hotkeys for Mac {
             run_loop.stop();
         }
         self.state.lock().unwrap().down.clear();
+        self.state.lock().unwrap().swallow.clear();
         true
     }
 }

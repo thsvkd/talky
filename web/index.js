@@ -337,7 +337,12 @@ async function serverEditor() {
     ...config,
   };
   // A filled-in copy would pin correction to the old address and hide the key sharing.
-  if (v.stt_provider === "custom" && v.llm_base === v.stt_base) v.llm_base = "";
+  if (
+    v.stt_provider === "custom" &&
+    v.llm_provider === "custom" &&
+    v.llm_base === v.stt_base
+  )
+    v.llm_base = "";
   if (v.big === v.small) v.big = "";
   const provider = (list, id) => list.find((p) => p.id === id);
   const input = (key, label, example = "", type = "text") =>
@@ -422,6 +427,9 @@ async function serverEditor() {
       ? ["stt_base", "stt_model", "stt_key", "stt_secret"]
       : ["llm_base", "small", "big", "llm_key"])
       v[name] = (config?.[key] === v[key] && config[name]) || "";
+    // Correction can no longer borrow the transcription address.
+    if (v.stt_provider !== "custom" && v.llm_provider === "custom")
+      v.llm_base ||= config?.llm_base || "";
     $("#fields", D).innerHTML = fields();
     $(`[name=${key}]`, D).focus();
   };
