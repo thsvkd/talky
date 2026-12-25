@@ -480,8 +480,7 @@ fn command(args: &[String]) -> Command {
 }
 fn run_command(app: &AppHandle, cmd: Command) {
     match cmd {
-        Command::Show => show(app),
-        Command::Background => {}
+        Command::Show | Command::Background => show(app),
         Command::Cancel => cancel(app),
         Command::Toggle => {
             if app.state::<Core>().phase.load(SeqCst) == 0 {
@@ -553,7 +552,12 @@ fn boot() -> Result<()> {
                 return Ok(());
             }
             platform::listen(a.clone(), rx);
-            platform::register(&a.state::<Core>(), k);
+            // A desktop may show a dialog first; the windows must not wait.
+            let waiting = a.clone();
+            thread::spawn(move || {
+                platform::register(&waiting.state::<Core>(), k);
+                notify(&waiting);
+            });
             notify(&a);
             app.get_webview_window("rec")
                 .unwrap()

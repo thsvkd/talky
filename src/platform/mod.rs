@@ -44,6 +44,15 @@ pub trait Hotkeys {
         true
     }
     fn down(&mut self, vk: u32) -> bool;
+    /// Whether to keep trying after a failed bind. Not when each try asks
+    /// the user.
+    fn retry(&self) -> bool {
+        true
+    }
+    /// The bound key stopped working and has to be claimed again.
+    fn lost(&mut self) -> bool {
+        false
+    }
     fn pressed(&mut self, (m, k): Key) -> bool {
         self.down(k)
             && (m & 1 == 0 || self.down(18))
@@ -88,7 +97,13 @@ pub fn listen(app: AppHandle, rx: mpsc::Receiver<Request>) {
         let mut last = Instant::now();
         let mut next_retry = Instant::now();
         loop {
+            if keys.lost() {
+                bound = (0, 0);
+                s.hooked.store(false, SeqCst);
+                notify(&app);
+            }
             if bound.1 == 0
+                && keys.retry()
                 && !s.editing.load(SeqCst)
                 && next_retry.elapsed() > Duration::from_secs(3)
             {
@@ -115,6 +130,8 @@ pub fn listen(app: AppHandle, rx: mpsc::Receiver<Request>) {
             let mut fire = keys.fired();
             let active = bound.1 != 0 && keys.pressed(bound);
             fire |= keys.edge(bound) && active && !was && !extra_modifiers(keys.as_mut(), bound);
+            // A cleared shortcut must not fire, whatever the backend still holds.
+            fire &= bound.1 != 0;
             was = active;
             let stage = s.phase.load(SeqCst);
             if stage == 0 {

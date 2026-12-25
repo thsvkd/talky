@@ -196,6 +196,10 @@ impl Hotkeys for X11 {
             return false;
         }
         if !grabbable(k) {
+            // Side buttons are only visible through evdev.
+            if matches!(k, 5 | 6) && self.mouse.is_none() {
+                return false;
+            }
             return true;
         }
         // Caps Lock and Num Lock must not disable the shortcut.
@@ -286,13 +290,14 @@ struct Signals {
 }
 struct Portal {
     signals: Arc<Signals>,
-    task: Option<tokio::task::JoinHandle<()>>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
     bound: Key,
 }
 async fn portal_session(
     k: Key,
     signals: Arc<Signals>,
     ready: std::sync::mpsc::Sender<bool>,
+    mut stop: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
     let portal = GlobalShortcuts::new().await?;
     let session = portal.create_session().await?;
@@ -303,55 +308,69 @@ async fn portal_session(
         NewShortcut::new(&id, "Talky 받아쓰기").preferred_trigger(Some(trigger.as_str()));
     let mut down = portal.receive_activated().await?;
     let mut up = portal.receive_deactivated().await?;
-    let bound = portal
-        .bind_shortcuts(&session, &[shortcut], None)
-        .await?
-        .response()?;
-    let ok = !bound.shortcuts().is_empty();
-    let _ = ready.send(ok);
-    if !ok {
-        return Ok(());
-    }
-    loop {
-        tokio::select! {
-            Some(e) = down.next() => if e.shortcut_id() == id {
-                signals.held.store(true, SeqCst);
-                signals.pressed.store(true, SeqCst);
-            },
-            Some(e) = up.next() => if e.shortcut_id() == id {
-                signals.held.store(false, SeqCst);
-            },
-            else => break,
+    let request = async {
+        anyhow::Ok(
+            portal
+                .bind_shortcuts(&session, &[shortcut], None)
+                .await?
+                .response()?,
+        )
+    };
+    // The caller gives up by dropping the sender, which also closes the dialog.
+    let ok = tokio::select! {
+        r = request => r.is_ok_and(|b| !b.shortcuts().is_empty()),
+        _ = &mut stop => false,
+    };
+    if ok && ready.send(true).is_ok() {
+        loop {
+            tokio::select! {
+                Some(e) = down.next() => if e.shortcut_id() == id {
+                    signals.held.store(true, SeqCst);
+                    signals.pressed.store(true, SeqCst);
+                },
+                Some(e) = up.next() => if e.shortcut_id() == id {
+                    signals.held.store(false, SeqCst);
+                },
+                _ = &mut stop => break,
+                else => break,
+            }
         }
     }
+    session.close().await?;
     Ok(())
 }
 impl Hotkeys for Portal {
     fn bind(&mut self, k: Key) -> bool {
-        if k == self.bound && self.task.as_ref().is_some_and(|t| !t.is_finished()) {
-            return true;
-        }
-        if k.1 == 0 {
-            // Keep the session: rebinding would ask the user again.
+        // Keep the session when unbinding: rebinding would ask the user again.
+        let live = self.stop.as_ref().is_some_and(|s| !s.is_closed());
+        if k.1 == 0 || (k == self.bound && live) {
             return true;
         }
         if trigger(k).is_none() {
             return false;
         }
-        if let Some(t) = self.task.take() {
-            t.abort();
+        let signals = Arc::new(Signals::default());
+        let (ready, result) = std::sync::mpsc::channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let shared = signals.clone();
+        runtime().spawn(async move {
+            let _ = portal_session(k, shared, ready, stopped).await;
+        });
+        if !result
+            .recv_timeout(Duration::from_secs(25))
+            .unwrap_or(false)
+        {
+            return false;
         }
-        self.signals = Default::default();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let signals = self.signals.clone();
-        self.task = Some(runtime().spawn(async move {
-            let _ = portal_session(k, signals, tx).await;
-        }));
-        let ok = rx.recv_timeout(Duration::from_secs(25)).unwrap_or(false);
-        if ok {
-            self.bound = k;
+        if let Some(old) = self.stop.replace(stop) {
+            let _ = old.send(());
         }
-        ok
+        self.signals = signals;
+        self.bound = k;
+        true
+    }
+    fn retry(&self) -> bool {
+        false
     }
     fn fired(&mut self) -> bool {
         self.signals.pressed.swap(false, SeqCst)
@@ -397,7 +416,7 @@ pub fn hotkeys() -> Box<dyn Hotkeys> {
     if portal {
         Box::new(Portal {
             signals: Default::default(),
-            task: None,
+            stop: None,
             bound: (0, 0),
         })
     } else {
@@ -480,8 +499,13 @@ fn with_clipboard<R>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<R>) -> Re
     }
     f(slot.as_mut().unwrap())
 }
+/// A stuck clipboard owner must not stall dictation, so reading gives up.
 pub fn get_text() -> Option<String> {
-    with_clipboard(|c| Ok(c.get_text()?)).ok()
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(arboard::Clipboard::new().and_then(|mut c| c.get_text()));
+    });
+    rx.recv_timeout(Duration::from_millis(1500)).ok()?.ok()
 }
 pub fn set_text(text: &str) -> Result<()> {
     with_clipboard(|c| {
@@ -491,18 +515,20 @@ pub fn set_text(text: &str) -> Result<()> {
     })
 }
 pub fn modifiers_down() -> bool {
-    let mut keys = if wayland() {
-        match Evdev::open() {
-            Some(e) => Box::new(e) as Box<dyn Hotkeys>,
-            None => return false,
-        }
-    } else {
-        match X11::open() {
-            Ok(x) => Box::new(x),
-            Err(_) => return false,
-        }
-    };
-    [16, 17, 18, 91, 92].iter().any(|v| keys.down(*v))
+    // Opening every input device on each call is slow.
+    static KEYS: Mutex<Option<Box<dyn Hotkeys + Send>>> = Mutex::new(None);
+    let mut slot = KEYS.lock().unwrap();
+    if slot.is_none() {
+        *slot = if wayland() {
+            Evdev::open().map(|e| Box::new(e) as Box<dyn Hotkeys + Send>)
+        } else {
+            X11::open()
+                .ok()
+                .map(|x| Box::new(x) as Box<dyn Hotkeys + Send>)
+        };
+    }
+    slot.as_mut()
+        .is_some_and(|keys| [16, 17, 18, 91, 92].iter().any(|v| keys.down(*v)))
 }
 
 const SHIFT: u8 = 42;
@@ -532,40 +558,64 @@ async fn portal_paste() -> Result<()> {
     let token = std::fs::read_to_string(&token_file).ok();
     let proxy = RemoteDesktop::new().await?;
     let session = proxy.create_session().await?;
-    proxy
-        .select_devices(
-            &session,
-            DeviceType::Keyboard.into(),
-            token.as_deref(),
-            PersistMode::ExplicitlyRevoked,
-        )
-        .await?
-        .response()?;
-    let devices = proxy.start(&session, None).await?.response()?;
-    if let Some(t) = devices.restore_token() {
-        let _ = std::fs::write(&token_file, t);
-    }
-    for (code, state) in [
-        (SHIFT, KeyState::Pressed),
-        (INSERT, KeyState::Pressed),
-        (INSERT, KeyState::Released),
-        (SHIFT, KeyState::Released),
-    ] {
+    let asked = Instant::now();
+    let start = async {
         proxy
-            .notify_keyboard_keycode(&session, code.into(), state)
-            .await?;
+            .select_devices(
+                &session,
+                DeviceType::Keyboard.into(),
+                token.as_deref(),
+                PersistMode::ExplicitlyRevoked,
+            )
+            .await?
+            .response()?;
+        anyhow::Ok(proxy.start(&session, None).await?.response()?)
+    };
+    let devices = tokio::time::timeout(Duration::from_secs(30), start).await;
+    let result = match devices {
+        Ok(Ok(devices)) => {
+            if let Some(t) = devices.restore_token() {
+                let _ = std::fs::write(&token_file, t);
+            }
+            // A dialog took the focus: leave the text on the clipboard.
+            if asked.elapsed() > Duration::from_millis(1500) {
+                Err(anyhow::anyhow!("permission dialog shown"))
+            } else {
+                type_paste(&proxy, &session).await
+            }
+        }
+        Ok(Err(e)) => Err(e),
+        Err(e) => Err(e.into()),
+    };
+    let _ = session.close().await;
+    result
+}
+async fn type_paste(
+    proxy: &RemoteDesktop<'_>,
+    session: &ashpd::desktop::Session<'_, RemoteDesktop<'_>>,
+) -> Result<()> {
+    let mut result = Ok(());
+    for code in [SHIFT, INSERT] {
+        if result.is_ok() {
+            result = proxy
+                .notify_keyboard_keycode(session, code.into(), KeyState::Pressed)
+                .await;
+        }
     }
-    session.close().await?;
-    Ok(())
+    // Release both even after a failure.
+    for code in [INSERT, SHIFT] {
+        let released = proxy
+            .notify_keyboard_keycode(session, code.into(), KeyState::Released)
+            .await;
+        result = result.and(released);
+    }
+    Ok(result?)
 }
 pub fn paste() -> bool {
     if !wayland() {
         return xtest().is_ok();
     }
-    wtype()
-        || runtime()
-            .block_on(async { tokio::time::timeout(Duration::from_secs(30), portal_paste()).await })
-            .is_ok_and(|r| r.is_ok())
+    wtype() || runtime().block_on(portal_paste()).is_ok()
 }
 #[cfg(test)]
 mod tests {

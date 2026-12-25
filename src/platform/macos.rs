@@ -3,7 +3,7 @@
 use super::{keys, Hotkeys, Key};
 use anyhow::Result;
 use core_foundation::{
-    base::TCFType,
+    base::{CFHash, CFType, CFTypeRef, TCFType},
     boolean::CFBoolean,
     dictionary::{CFDictionary, CFDictionaryRef},
     runloop::{kCFRunLoopCommonModes, CFRunLoop},
@@ -22,13 +22,47 @@ use std::{
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+    fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
+    fn AXUIElementSetMessagingTimeout(element: CFTypeRef, seconds: f32) -> i32;
+    fn AXUIElementCopyAttributeValue(
+        element: CFTypeRef,
+        attribute: CFStringRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+}
+/// Identifies the focused window of a process, or 0 when it cannot tell.
+fn window_of(pid: i32) -> u32 {
+    if !trusted(false) {
+        return 0;
+    }
+    unsafe {
+        let app = AXUIElementCreateApplication(pid);
+        if app.is_null() {
+            return 0;
+        }
+        let app = CFType::wrap_under_create_rule(app);
+        AXUIElementSetMessagingTimeout(app.as_CFTypeRef(), 0.2);
+        let name = CFString::from_static_string("AXFocusedWindow");
+        let mut window = std::ptr::null();
+        if AXUIElementCopyAttributeValue(
+            app.as_CFTypeRef(),
+            name.as_concrete_TypeRef(),
+            &mut window,
+        ) != 0
+            || window.is_null()
+        {
+            return 0;
+        }
+        // Equal elements hash equally.
+        CFHash(CFType::wrap_under_create_rule(window).as_CFTypeRef()) as u32
+    }
 }
 fn trusted(prompt: bool) -> bool {
     unsafe {
@@ -78,6 +112,21 @@ fn modifier_bit(code: u16) -> Option<u64> {
         62 => 0x2000,
         _ => return None,
     })
+}
+fn flags() -> Option<CGEventFlags> {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    Some(CGEvent::new(source).ok()?.get_flags())
+}
+/// False for a modifier that the system no longer reports as held.
+fn still_held(code: u16, flags: CGEventFlags) -> bool {
+    let needed = match code {
+        54 | 55 => CGEventFlags::CGEventFlagCommand,
+        56 | 60 => CGEventFlags::CGEventFlagShift,
+        58 | 61 => CGEventFlags::CGEventFlagAlternate,
+        59 | 62 => CGEventFlags::CGEventFlagControl,
+        _ => return true,
+    };
+    flags.contains(needed)
 }
 fn mask(flags: CGEventFlags) -> u32 {
     (flags.contains(CGEventFlags::CGEventFlagAlternate) as u32)
@@ -134,7 +183,7 @@ fn handle(state: &Mutex<State>, kind: CGEventType, event: &CGEvent) -> CallbackR
     CallbackResult::Keep
 }
 
-fn tap(state: Arc<Mutex<State>>) -> bool {
+fn tap(state: Arc<Mutex<State>>) -> Option<CFRunLoop> {
     let (ready, result) = mpsc::channel();
     thread::spawn(move || {
         let port = Arc::new(std::sync::atomic::AtomicPtr::<std::ffi::c_void>::new(
@@ -158,7 +207,7 @@ fn tap(state: Arc<Mutex<State>>) -> bool {
                     CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
                 ) {
                     let p = enabled.load(std::sync::atomic::Ordering::SeqCst);
-                    if !p.is_null() {
+                    if !p.is_null() && trusted(false) {
                         unsafe { CGEventTapEnable(p, true) }
                     }
                     state.lock().unwrap().down.clear();
@@ -168,7 +217,7 @@ fn tap(state: Arc<Mutex<State>>) -> bool {
             },
         );
         let Ok(tap) = tap else {
-            let _ = ready.send(false);
+            let _ = ready.send(None);
             return;
         };
         port.store(
@@ -176,15 +225,15 @@ fn tap(state: Arc<Mutex<State>>) -> bool {
             std::sync::atomic::Ordering::SeqCst,
         );
         let Ok(source) = tap.mach_port().create_runloop_source(0) else {
-            let _ = ready.send(false);
+            let _ = ready.send(None);
             return;
         };
         CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
         tap.enable();
-        let _ = ready.send(true);
+        let _ = ready.send(Some(CFRunLoop::get_current()));
         CFRunLoop::run_current();
     });
-    result.recv_timeout(Duration::from_secs(2)).unwrap_or(false)
+    result.recv_timeout(Duration::from_secs(2)).ok().flatten()
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -194,12 +243,14 @@ extern "C" {
 
 struct Mac {
     state: Arc<Mutex<State>>,
-    tapped: bool,
+    /// The tap thread's run loop; stopping it removes the tap.
+    tapped: Option<CFRunLoop>,
     prompted: bool,
+    checked: Instant,
 }
 impl Hotkeys for Mac {
     fn bind(&mut self, k: Key) -> bool {
-        if !self.tapped {
+        if self.tapped.is_none() {
             if !trusted(false) {
                 if k.1 != 0 && !self.prompted {
                     self.prompted = true;
@@ -210,18 +261,39 @@ impl Hotkeys for Mac {
             self.tapped = tap(self.state.clone());
         }
         self.state.lock().unwrap().bound = k;
-        k.1 == 0 || (self.tapped && !codes(k.1).is_empty())
+        k.1 == 0 || (self.tapped.is_some() && !codes(k.1).is_empty())
     }
     fn down(&mut self, vk: u32) -> bool {
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
+        // Locking the screen can swallow a modifier's release.
+        if s.down.iter().any(|c| modifier_bit(*c).is_some()) {
+            if let Some(flags) = flags() {
+                s.down.retain(|c| still_held(*c, flags));
+            }
+        }
         codes(vk).iter().any(|c| s.down.contains(c))
+    }
+    fn lost(&mut self) -> bool {
+        if self.checked.elapsed() < Duration::from_secs(2) {
+            return false;
+        }
+        self.checked = Instant::now();
+        if self.tapped.is_none() || trusted(false) {
+            return false;
+        }
+        if let Some(run_loop) = self.tapped.take() {
+            run_loop.stop();
+        }
+        self.state.lock().unwrap().down.clear();
+        true
     }
 }
 pub fn hotkeys() -> Box<dyn Hotkeys> {
     Box::new(Mac {
         state: Default::default(),
-        tapped: false,
+        tapped: None,
         prompted: false,
+        checked: Instant::now(),
     })
 }
 
@@ -242,14 +314,18 @@ pub fn home() -> PathBuf {
         .join("Library/Application Support/Talky")
 }
 
-/// The frontmost application's process id, or 1 when unknown.
+/// The frontmost application's process id above its focused window, or 0
+/// (copy only) when unknown.
 pub fn foreground() -> isize {
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()
-        .map_or(1, |a| a.processIdentifier() as isize)
+        .map_or(0, |a| {
+            let pid = a.processIdentifier();
+            ((pid as isize) << 32) | window_of(pid) as isize
+        })
 }
-pub fn appname(pid: isize) -> String {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(pid as _)
+pub fn appname(target: isize) -> String {
+    NSRunningApplication::runningApplicationWithProcessIdentifier((target >> 32) as _)
         .and_then(|a| a.localizedName())
         .map(|n| n.to_string())
         .unwrap_or_default()
@@ -261,10 +337,7 @@ pub fn set_text(text: &str) -> Result<()> {
     Ok(arboard::Clipboard::new()?.set_text(text)?)
 }
 pub fn modifiers_down() -> bool {
-    let Ok(source) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState) else {
-        return false;
-    };
-    CGEvent::new(source).is_ok_and(|e| mask(e.get_flags()) != 0)
+    flags().is_some_and(|f| mask(f) != 0)
 }
 pub fn paste() -> bool {
     if !trusted(false) {
@@ -293,5 +366,7 @@ mod tests {
         assert_eq!(mask(CGEventFlags::CGEventFlagAlternate), 1);
         assert_eq!(mask(CGEventFlags::CGEventFlagShift), 4);
         assert_eq!(codes(5), [MOUSE + 3]);
+        assert!(still_held(59, f) && still_held(55, f) && still_held(9, f));
+        assert!(!still_held(61, f) && !still_held(56, CGEventFlags::empty()));
     }
 }

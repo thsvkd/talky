@@ -41,15 +41,27 @@ pub fn key(dir: &Path, ring: &dyn Keyring) -> Result<Vec<u8>> {
             .context("키 저장소를 열 수 없습니다. 잠금을 해제하고 다시 실행하세요.")?
             .context("키 저장소에서 Talky 암호화 키를 찾을 수 없습니다.")?
     } else {
-        let mut key = vec![0; 32];
-        OsRng.fill_bytes(&mut key);
-        let stored = ring.set(&key).and_then(|_| ring.get());
-        if matches!(&stored, Ok(Some(k)) if *k == key) {
-            write_private(&dir.join(MARKER), b"1")?;
-        } else {
-            write_private(&file, &key)?;
+        match ring.get() {
+            // There is one entry per user: another data folder's key is ours too.
+            Ok(Some(key)) => {
+                write_private(&dir.join(MARKER), b"1")?;
+                key
+            }
+            found => {
+                let mut key = vec![0; 32];
+                OsRng.fill_bytes(&mut key);
+                // An entry that cannot be read must not be written over.
+                let stored = found.is_ok()
+                    && ring.set(&key).is_ok()
+                    && matches!(ring.get(), Ok(Some(k)) if k == key);
+                if stored {
+                    write_private(&dir.join(MARKER), b"1")?;
+                } else {
+                    write_private(&file, &key)?;
+                }
+                key
+            }
         }
-        key
     };
     ensure!(key.len() == 32, "암호화 키 형식 오류");
     Ok(key)
@@ -117,6 +129,18 @@ mod tests {
         assert!(key(&d, &Fake::default()).is_err());
         assert!(!d.join(FILE).exists());
         fs::remove_dir_all(d)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_data_folder_keeps_the_first_readable() -> Result<()> {
+        let (a, b) = (dir("first"), dir("second"));
+        let ring = Fake::default();
+        let first = key(&a, &ring)?;
+        assert_eq!(key(&b, &ring)?, first);
+        assert_eq!(key(&a, &ring)?, first);
+        fs::remove_dir_all(a)?;
+        fs::remove_dir_all(b)?;
         Ok(())
     }
 

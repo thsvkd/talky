@@ -3,22 +3,22 @@ use super::vault::{self, Keyring};
 use anyhow::Result;
 use std::{sync::Mutex, thread, time::Duration};
 
-struct System;
+struct System(&'static str);
 impl System {
-    fn entry() -> Result<keyring::Entry> {
-        Ok(keyring::Entry::new("org.talkyapp.desktop", "storage-key")?)
+    fn entry(&self) -> Result<keyring::Entry> {
+        Ok(keyring::Entry::new(self.0, "storage-key")?)
     }
 }
 impl Keyring for System {
     fn get(&self) -> Result<Option<Vec<u8>>> {
-        match Self::entry()?.get_secret() {
+        match self.entry()?.get_secret() {
             Ok(v) => Ok(Some(v)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(e.into()),
         }
     }
     fn set(&self, key: &[u8]) -> Result<()> {
-        Ok(Self::entry()?.set_secret(key)?)
+        Ok(self.entry()?.set_secret(key)?)
     }
 }
 
@@ -30,7 +30,7 @@ pub fn crypt(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
             vec![1; 32]
         } else {
             // The keyring runs its own async runtime, so keep it off ours.
-            thread::spawn(|| vault::key(&crate::store::home(), &System))
+            thread::spawn(|| vault::key(&crate::store::home(), &System("org.talkyapp.desktop")))
                 .join()
                 .map_err(|_| anyhow::anyhow!("키 저장소 오류"))??
         });
@@ -72,4 +72,23 @@ pub fn clipboard(text: String, target: isize, restore: bool) -> Result<bool> {
         });
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "Writes to and removes from the real Keychain or Secret Service"]
+    fn real_keyring_round_trip() -> Result<()> {
+        let ring = System("org.talkyapp.desktop.test");
+        let dir = std::env::temp_dir().join(format!("talky-ring-{}", std::process::id()));
+        let first = vault::key(&dir, &ring)?;
+        let second = vault::key(&dir, &ring)?;
+        let in_keyring = !dir.join("key").exists();
+        let _ = ring.entry()?.delete_credential();
+        std::fs::remove_dir_all(dir)?;
+        assert_eq!(first, second);
+        assert!(in_keyring, "fell back to a key file");
+        Ok(())
+    }
 }

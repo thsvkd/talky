@@ -1,26 +1,30 @@
 [한국어](../README.md) / English
 
-# Talky for Windows
+# Talky
 
-Hold **F9**, speak Korean, then release the key. Talky pastes the result into the original window if it still has focus. A floating waveform and two short sounds mark the start and end of recording.
+Hold the hotkey (**F9**, or **right Option** on macOS), speak Korean, then release the key. Talky pastes the result into the original window if it still has focus. A floating waveform and two short sounds mark the start and end of recording.
 
 ![Talky with a sample Korean transcript](dictation.png)
 
-Talky is a Windows x64 desktop client built with Rust and Tauri 2. Its interface is in Korean. Voice activity detection runs on your PC. **You supply the transcription and chat models through one OpenAI-compatible API base URL.** Audio may be sent during recording, even if you cancel later.
+Talky is a desktop client for Windows x64, macOS 14+ (Apple Silicon) and Linux x64/arm64, built with Rust and Tauri 2. Its interface is in Korean. Voice activity detection runs on your PC. **You supply the transcription and chat models through one OpenAI-compatible API base URL.** Audio may be sent during recording, even if you cancel later.
+
+## Install
+
+Download the file for your system from [Releases](https://github.com/thsvkd/talky/releases/latest): a zip for Windows, a dmg for macOS, a deb for Linux (Debian 12 / Ubuntu 22.04 or later). The [Korean README](../README.md) covers macOS permissions and the differences between Linux desktops. On any desktop, a custom shortcut running `talky --toggle` starts and stops recording.
 
 ## Build from source
 
-Install Git, [Windows C++ build tools and WebView2](https://v2.tauri.app/start/prerequisites/), [stable Rust for MSVC](https://rustup.rs/), Node.js and PowerShell 7.
+Install Git, stable Rust, Node.js and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 
-```powershell
+```bash
 git clone https://github.com/thsvkd/talky.git
 cd talky
 rustup component add rustfmt clippy
-pwsh -NoProfile -File scripts/check.ps1
-.\target\release\talky.exe
+sudo ./scripts/linux-deps.sh   # Linux only
+./scripts/check.sh             # macOS and Linux
 ```
 
-The script downloads and checks ONNX Runtime, runs tests, builds the app and runs a hidden WebView smoke test. Keep both ONNX DLLs beside the executable.
+On Windows run `pwsh -NoProfile -File scripts/check.ps1` instead. The scripts download and check ONNX Runtime, run tests, build the app and run a hidden WebView smoke test.
 
 ## Connect and try it
 
@@ -32,13 +36,13 @@ Enter the base URL, speech model ID, default chat model ID and optional API key.
 | `POST /audio/transcriptions` | Accept a multipart WAV with `language=ko` and return JSON with `text`. |
 | `POST /chat/completions` | Accept `chat_template_kwargs` and return non-streaming `choices[0].message.content`. |
 
-See the [example payloads](server.md). Start with **있는 그대로** (raw) in Notepad. Switch to **자연스럽게** (conservative editing) and compare the original and edited text in **기록** (history). The editor checks for changes to numbers, negation and speech level. It cannot recover tone already lost during transcription.
+See the [example payloads](server.md). Start with **있는 그대로** (raw) in a text editor. Switch to **자연스럽게** (conservative editing) and compare the original and edited text in **기록** (history). The editor checks for changes to numbers, negation and speech level. It cannot recover tone already lost during transcription.
 
 ## Limits and privacy
 
 - Microphone sessions stop at five minutes. Imported files are limited to 30 minutes.
 - **설정** (settings) controls the hotkey, chime volume, clipboard behavior and retention. Turning off automatic paste still copies dictation from other apps to the clipboard.
-- By default, Talky keeps text and audio for 30 days in `%LOCALAPPDATA%\Talky\desktop\local.db`. Choose **새 기록 저장 → 저장 안 함** to stop saving new entries. Existing records and copies held by your server are separate.
-- Windows DPAPI protects stored content under your user account. Timestamps and row IDs remain readable. Avoid sharing logs, voice samples or credentials in issues.
+- By default, Talky keeps text and audio for 30 days in `local.db` under `%LOCALAPPDATA%\Talky\desktop` (Windows), `~/Library/Application Support/Talky` (macOS) or `~/.local/share/talky` (Linux). Choose **새 기록 저장 → 저장 안 함** to stop saving new entries. Existing records and copies held by your server are separate.
+- Stored content is encrypted under your user account: DPAPI on Windows; AES-256-GCM with a key in the Keychain or Secret Service on macOS and Linux, or in a `0600` key file next to the database when no keyring is available. Timestamps and row IDs remain readable. Avoid sharing logs, voice samples or credentials in issues.
 
 [Security reporting](../SECURITY.md) · [Contributing](../CONTRIBUTING.md) · [MIT](../LICENSE) · [Third-party notices](../NOTICE.md)

@@ -8,18 +8,21 @@
 
 저장소를 포크하고 [빌드 준비](README.md)를 마친 뒤 작업 브랜치를 만듭니다. 웹 화면은 기본 HTML, CSS, JavaScript를 사용합니다. 별도 프런트엔드 패키지 설치는 필요하지 않습니다.
 
-```powershell
+```bash
 git switch -c fix/short-description
-pwsh -NoProfile -File scripts/check.ps1
+./scripts/check.sh                            # macOS, Linux
+pwsh -NoProfile -File scripts/check.ps1       # Windows
 ```
 
-스크립트는 Windows x64에서 실행합니다. `target/release/talky.exe --self-test`는 메모리 DB를 쓰며 마이크나 실제 전사 서버를 사용하지 않습니다. 일반 실행은 현재 Windows 사용자의 앱 설정을 사용하므로 실제 녹음 테스트는 별도 테스트 계정과 공개 가능한 문장으로 진행하세요.
+GitHub Actions가 Windows x64, macOS arm64, Linux x64와 arm64를 모두 검사합니다. `--self-test`는 메모리 DB를 쓰며 마이크나 실제 전사 서버를 사용하지 않습니다. 일반 실행은 현재 사용자의 앱 설정을 사용하므로 실제 녹음 테스트는 별도 테스트 계정과 공개 가능한 문장으로 진행하세요. `TALKY_HOME`에 빈 폴더를 지정하면 설정을 따로 둘 수 있습니다.
+
+Linux의 단축키, 녹음, 붙여넣기를 끝까지 확인하려면 버려도 되는 컨테이너에서 [E2E 스크립트](scripts/e2e/setup.sh)를 사용하세요. [X11](scripts/e2e/x11.sh)과 [Wayland](scripts/e2e/wayland.sh)용이 있습니다.
 
 ## 코드에서 찾을 곳
 
 | 변경 대상 | 시작 지점 | 검증할 동작 |
 | --- | --- | --- |
-| 단축키와 붙여넣기 | [win.rs](src/platform/mod.rs) | 길게 누르기, 짧게 누르기, 창 전환, 클립보드 복원 |
+| 단축키와 붙여넣기 | [platform](src/platform/mod.rs): [Windows](src/platform/windows.rs), [macOS](src/platform/macos.rs), [Linux](src/platform/linux.rs) | 길게 누르기, 짧게 누르기, 창 전환, 클립보드 복원 |
 | 녹음과 효과음 | [audio.rs](src/audio.rs), [chime.rs](src/chime.rs) | 장치 오류, 음소거, 마이크 종료 이후 재생 |
 | 중간 전사와 취소 | [pipeline.rs](src/pipeline.rs) | 남은 음성 처리, 취소 후 붙여넣기 방지 |
 | 서버 설정과 요청 | [server.rs](src/server.rs), [api.rs](src/api.rs) | 기본 주소 검증, 키 비노출, 말투와 숫자 보호 |
@@ -52,4 +55,4 @@ cargo test --release --locked probe::timed_public_sample -- --ignored --nocaptur
 
 ## 릴리스 전 확인
 
-Cargo.toml과 tauri.conf.json의 버전, Cargo.lock 변경, [외부 고지](NOTICE.md)를 함께 확인하세요. 깨끗한 체크아웃에서 두 검사 스크립트를 실행하고 배포할 파일을 직접 선별합니다. 개발용 설정이나 개인 서버가 포함된 설치본을 공유하지 마세요.
+`v<버전>` 태그를 푸시하면 네 플랫폼의 빌드와 `SHA256SUMS`가 GitHub Releases에 올라갑니다. 태그 전에 `docs/releases/v<버전>.md`를 작성하세요. Cargo.toml과 tauri.conf.json의 버전, Cargo.lock 변경, [외부 고지](NOTICE.md)를 함께 확인하세요. 깨끗한 체크아웃에서 두 검사 스크립트를 실행하고 배포할 파일을 직접 선별합니다. 개발용 설정이나 개인 서버가 포함된 설치본을 공유하지 마세요.

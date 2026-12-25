@@ -7,7 +7,7 @@ body:
   - type: input
     id: environment
     attributes:
-      label: Windows 버전과 Talky 버전 또는 커밋
+      label: 운영체제(Linux는 데스크톱과 X11·Wayland 여부)와 Talky 버전 또는 커밋
     validations:
       required: true
   - type: textarea

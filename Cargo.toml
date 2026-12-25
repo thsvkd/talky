@@ -22,7 +22,7 @@ ort= {version="=2.0.0-rc.10",default-features=false,features= ["std", "load-dyna
 rustfft="6"
 arboard="3"
 base64="0.22"
-rfd={version="0.15",default-features=false,features=["xdg-portal","tokio"]}
+rfd= {version="0.15",default-features=false,features= ["xdg-portal", "tokio"] }
 symphonia= {version="0.5",features= ["all"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys= {version="0.59",features= ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_DataExchange", "Win32_System_Memory"] }
@@ -34,12 +34,12 @@ core-graphics="0.25"
 keyring= {version="3",default-features=false,features= ["apple-native"] }
 objc2-app-kit= {version="0.3",default-features=false,features= ["std", "NSWorkspace", "NSRunningApplication", "libc"] }
 [target.'cfg(target_os="linux")'.dependencies]
-arboard={version="3",features=["wayland-data-control"]}
+arboard= {version="3",features= ["wayland-data-control"] }
 ashpd= {version="0.11",default-features=false,features= ["tokio"] }
 evdev="0.13"
 futures-util="0.3"
 keyring= {version="3",default-features=false,features= ["async-secret-service", "tokio", "crypto-rust"] }
-tokio= {version="1",features= ["rt-multi-thread", "time", "sync","macros"] }
+tokio= {version="1",features= ["rt-multi-thread", "time", "sync", "macros"] }
 x11rb= {version="0.13",features= ["xtest"] }
 [profile.dev]
 debug=0
