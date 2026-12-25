@@ -164,7 +164,7 @@ fn apply_pairs(mut s: String, pairs: &V) -> String {
             return s;
         }
         let pat = format!(
-            r"(?i)(^|[^\w])({})(은|는|이|가|을|를|로|의|와|과|도|랑|에서|에)?\b",
+            r"(?i)(^|[^\w])({})(은|는|이|가|을|를|로|의|와|과|도|랑|에서|에)?\b{{end-half}}",
             rules
                 .iter()
                 .map(|(k, _)| regex::escape(k))
@@ -275,5 +275,10 @@ fn tone() {
     assert_eq!(
         apply_pairs("토키를 토키가".into(), &json!([["토키", "Talky"]])),
         "Talky를 Talky가"
+    );
+    // Rules that end in a symbol.
+    assert_eq!(
+        apply_pairs("씨플플 C++ 로".into(), &json!([["C++", "Cpp"]])),
+        "씨플플 Cpp 로"
     );
 }

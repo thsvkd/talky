@@ -116,6 +116,9 @@ pub const ORT_LIB: &str = "onnxruntime.dll";
 pub const DEFAULT_KEY: Key = (0, 120);
 pub const TAKEN: &str = "다른 앱이 쓰고 있거나 Windows가 예약한 단축키입니다.";
 pub fn prepare() {}
+pub fn esc_cancels() -> bool {
+    true
+}
 pub fn overlay(_: &tauri::WebviewWindow) {}
 pub fn release_focus(_: &tauri::AppHandle) {}
 pub fn hotkey_note() -> String {

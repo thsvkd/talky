@@ -4,7 +4,7 @@
 //! `talky --toggle` works everywhere.
 use super::{keys, Hotkeys, Key};
 use anyhow::{Context, Result};
-use arboard::{LinuxClipboardKind, SetExtLinux};
+use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use ashpd::desktop::{
     global_shortcuts::{GlobalShortcuts, NewShortcut},
     remote_desktop::{DeviceType, KeyState, RemoteDesktop},
@@ -22,6 +22,7 @@ use std::{
 };
 use x11rb::{
     connection::Connection,
+    protocol::Event,
     protocol::{
         xproto::{AtomEnum, ConnectionExt, GrabMode, ModMask, Window},
         xtest::ConnectionExt as _,
@@ -157,6 +158,8 @@ struct X11 {
     map: [u8; 32],
     read: Instant,
     mouse: Option<Evdev>,
+    /// Time of the last release, to tell autorepeat from a new press.
+    released: u32,
 }
 fn x_mods(m: u32) -> u16 {
     let mut x = 0;
@@ -186,6 +189,7 @@ impl X11 {
             map: [0; 32],
             read: Instant::now() - Duration::from_secs(1),
             mouse: Evdev::open(),
+            released: 0,
         })
     }
     fn key(&mut self, code: u16) -> bool {
@@ -262,10 +266,22 @@ impl Hotkeys for X11 {
         }
         keys::evdev(vk).iter().any(|c| self.key(*c))
     }
+    // Grabbed keys arrive as events, so a tap shorter than a poll still counts.
+    fn edge(&self, (_, k): Key) -> bool {
+        !grabbable(k)
+    }
     fn fired(&mut self) -> bool {
-        // Drain the grabbed events; presses come from the keymap.
-        while let Ok(Some(_)) = self.conn.poll_for_event() {}
-        false
+        let mut fire = false;
+        // While the grab is held every key arrives here; only ours matter.
+        let ours = self.grabbed.first().map(|g| g.0);
+        while let Ok(Some(event)) = self.conn.poll_for_event() {
+            match event {
+                Event::KeyPress(e) if Some(e.detail) == ours => fire |= e.time != self.released,
+                Event::KeyRelease(e) if Some(e.detail) == ours => self.released = e.time,
+                _ => {}
+            }
+        }
+        fire
     }
 }
 
@@ -416,6 +432,11 @@ impl Hotkeys for Unavailable {
     }
 }
 
+static NO_ESC: AtomicBool = AtomicBool::new(false);
+/// The portal and the command line cannot see Esc being held.
+pub fn esc_cancels() -> bool {
+    !NO_ESC.load(SeqCst)
+}
 pub fn hotkeys() -> Box<dyn Hotkeys> {
     const TOGGLE: &str =
         "데스크톱의 사용자 단축키에 talky --toggle 명령을 등록해도 녹음할 수 있습니다.";
@@ -424,6 +445,7 @@ pub fn hotkeys() -> Box<dyn Hotkeys> {
             Ok(x) => Box::new(x),
             Err(_) => {
                 note(TOGGLE);
+                NO_ESC.store(true, SeqCst);
                 Box::new(Unavailable)
             }
         };
@@ -433,6 +455,7 @@ pub fn hotkeys() -> Box<dyn Hotkeys> {
     }
     let portal = runtime().block_on(async { GlobalShortcuts::new().await.is_ok() });
     note(TOGGLE);
+    NO_ESC.store(true, SeqCst);
     if portal {
         Box::new(Portal {
             signals: Default::default(),
@@ -528,11 +551,22 @@ pub fn get_text() -> Option<String> {
     rx.recv_timeout(Duration::from_millis(1500)).ok()?.ok()
 }
 pub fn set_text(text: &str) -> Result<()> {
-    with_clipboard(|c| {
-        // Shift+Insert reads the primary selection in some terminals.
-        let _ = c.set().clipboard(LinuxClipboardKind::Primary).text(text);
-        Ok(c.set_text(text)?)
-    })
+    with_clipboard(|c| Ok(c.set_text(text)?))
+}
+/// Shift+Insert reads the primary selection in some terminals, so a paste
+/// sets both and puts the user's own selection back afterwards.
+pub fn get_primary() -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(
+            arboard::Clipboard::new()
+                .and_then(|mut c| c.get().clipboard(LinuxClipboardKind::Primary).text()),
+        );
+    });
+    rx.recv_timeout(Duration::from_millis(1500)).ok()?.ok()
+}
+pub fn set_primary(text: &str) {
+    let _ = with_clipboard(|c| Ok(c.set().clipboard(LinuxClipboardKind::Primary).text(text)?));
 }
 pub fn modifiers_down() -> bool {
     // Opening every input device on each call is slow.

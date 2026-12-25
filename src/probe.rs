@@ -25,6 +25,8 @@ fn timed_public_sample() -> Result<()> {
         hooked: AtomicBool::new(false),
         overlay: AtomicBool::new(false),
         pos: Mutex::new(None),
+        dragged: AtomicBool::new(false),
+        moved: Mutex::new(None),
     };
     let f = std::fs::File::open(std::env::var("TALKY_PUBLIC_SAMPLE")?)?;
     let mut samples = audio::decode(Box::new(f))?;
@@ -45,7 +47,8 @@ fn timed_public_sample() -> Result<()> {
     let tx2 = tx.clone();
     let mut previews = 0;
     let mut frames = 0;
-    let (_, raw, end) = thread::scope(|scope| {
+    let mut recorded = vec![];
+    let (raw, end) = thread::scope(|scope| {
         scope.spawn(|| {
             let start = Instant::now();
             for (i, chunk) in samples.chunks(512).enumerate() {
@@ -72,6 +75,7 @@ fn timed_public_sample() -> Result<()> {
                 }
             },
             || {},
+            &mut recorded,
         )
     })?;
     let stt = end.elapsed().as_secs_f64();

@@ -20,7 +20,12 @@ fn join(p: Pending, s: &Core) -> Result<String> {
         }
     }
 }
-fn live(app: &AppHandle, api: &api::Api, cfg: &V) -> Result<(Vec<i16>, String, Instant)> {
+fn live(
+    app: &AppHandle,
+    api: &api::Api,
+    cfg: &V,
+    samples: &mut Vec<i16>,
+) -> Result<(String, Instant)> {
     let core = app.state::<Core>();
     let (device, rx) = audio::mic(cfg["mic"].as_str().unwrap_or(""))?;
     if core.phase.load(SeqCst) == 1 {
@@ -43,8 +48,11 @@ fn live(app: &AppHandle, api: &api::Api, cfg: &V) -> Result<(Vec<i16>, String, I
             let _ = app.emit("preview", line);
         },
         || stop(app),
+        samples,
     )
 }
+// The last argument is filled so a failed transcription keeps the audio.
+#[allow(clippy::too_many_arguments)]
 pub fn stream(
     core: &Core,
     api: &api::Api,
@@ -53,14 +61,15 @@ pub fn stream(
     mut meter: impl FnMut(Vec<f32>),
     mut preview: impl FnMut(&str),
     stop_recording: impl FnOnce(),
-) -> Result<(Vec<i16>, String, Instant)> {
+    samples: &mut Vec<i16>,
+) -> Result<(String, Instant)> {
     let mut vad = core.vad.lock().unwrap();
     let v = vad
         .as_mut()
         .context("음성 감지 모델을 불러오지 못했습니다.")?;
     v.reset();
 
-    let mut samples = Vec::with_capacity(16000 * 30);
+    samples.reserve(16000 * 30);
     let mut jobs: Vec<Pending> = vec![];
     let mut ready = Vec::<String>::new();
     let mut spec: Option<Pending> = None;
@@ -166,8 +175,7 @@ pub fn stream(
     );
     let tiny = off > 0 && voice > 0 && samples.len() - off < 13 * 512;
     if tiny {
-        let t = api.transcribe(&samples)?;
-        return Ok((samples, t, end));
+        return Ok((join(send(api, samples), core)?, end));
     }
     if voice > 0 || off == 0 {
         if let Some(t) = partial {
@@ -189,11 +197,39 @@ pub fn stream(
     }
     ensure!(core.phase.load(SeqCst) != 3, "취소");
     let raw = if ready.iter().any(String::is_empty) {
-        api.transcribe(&samples)?
+        join(send(api, samples), core)?
     } else {
         ready.join(" ")
     };
-    Ok((samples, raw, end))
+    Ok((raw, end))
+}
+/// Store a recording that could not be transcribed, so it can be tried again.
+fn keep_failed(
+    app: &AppHandle,
+    s: &Core,
+    samples: &[i16],
+    name: &str,
+    e: anyhow::Error,
+) -> anyhow::Error {
+    let keep = s.config()["keep"].as_u64().unwrap_or(0);
+    // Under a second holds nothing worth sending again.
+    if keep != 2 || samples.len() < 16000 || s.phase.load(SeqCst) == 3 {
+        return e;
+    }
+    let mut item = json!({"time":store::now(),"source":name,"duration":samples.len() as f64/16000.,
+        "live":false,"stt":0.,"llm":0.,"text":"전사에 실패한 녹음입니다. 다시 전사해 주세요.","raw":"",
+        "mode":s.mode.lock().unwrap()["name"],"state":"전사 실패","icon":"microphone"});
+    let saved = store::put(
+        &s.db.lock().unwrap(),
+        &mut item,
+        Some(&audio::wav(samples)),
+        keep,
+    );
+    if saved.is_err() {
+        return e;
+    }
+    let _ = app.emit_to("main", "done", json!({"row":item,"open":false}));
+    anyhow::anyhow!("{e} 녹음은 기록에 남겼습니다.")
 }
 pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Result<V> {
     let s = app.state::<Core>();
@@ -205,7 +241,13 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
     let live_job = matches!(job, Job::Mic(_));
     let start = Instant::now();
     let (samples, raw, end) = match job {
-        Job::Mic(_) => live(app, api, &cfg)?,
+        Job::Mic(_) => {
+            let mut samples = vec![];
+            match live(app, api, &cfg, &mut samples) {
+                Ok((raw, end)) => (samples, raw, end),
+                Err(e) => return Err(keep_failed(app, &s, &samples, &name, e)),
+            }
+        }
         Job::Redo(id, false) => {
             let rows = store::list(&s.db.lock().unwrap())?;
             let row = rows
@@ -243,7 +285,12 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
                     j = band + index * 1600 + 800;
                 }
                 let _ = app.emit("preview", format!("파일 전사 중   {}%", i * 100 / a.len()));
-                parts.push(join(send(api, &a[i..j]), &s)?);
+                match join(send(api, &a[i..j]), &s) {
+                    Ok(part) => parts.push(part),
+                    // One quiet stretch must not fail the whole file.
+                    Err(e) if e.to_string() == providers::NO_SPEECH => {}
+                    Err(e) => return Err(e),
+                }
                 i = j;
             }
             (a, parts.join(" "), start)

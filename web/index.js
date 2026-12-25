@@ -98,7 +98,7 @@ function home() {
     `<div class="toolbar"><b id="clock">00:00</b><div class="push"></div>${ic("mic", 16)}${choice("mic", micList())}${choice(
       "active",
       cfg.modes.map((m) => [m.id, m.name]),
-    )}</div><canvas id="meter"></canvas><p id="partial" ${phase ? "" : "hidden"}>${esc(preview)}</p><div class="flex">${action(phase ? "stop" : "record", phase === 1 ? "녹음 완료" : phase ? "처리 중" : "녹음 시작", phase ? "square" : "circle", "rec", phase > 1 ? "disabled" : "")}${phase ? action("cancel", "취소") : ""}<span class="push sub">${phase ? (phase === 1 ? "녹음 중" : "전사 및 교정 중") : state.hooked ? "누르고 말하기" : cfg.key.length ? "다른 앱에서 사용 중 · 해제되면 자동 연결" : ""}</span>${phase ? "" : action("key", esc(keyText(cfg.key)), "keyboard", "btn")}</div><hr style="margin-top:32px"><header><h2>최근 기록</h2>${action("go:1", "전체 기록", "history")}</header>${entries(rows.slice(0, 5), false)}`
+    )}</div><canvas id="meter"></canvas><p id="partial" ${phase ? "" : "hidden"}>${esc(preview)}</p><div class="flex">${action(phase ? "stop" : "record", phase === 1 ? "녹음 완료" : phase ? "처리 중" : "녹음 시작", phase ? "square" : "circle", "rec", phase > 1 ? "disabled" : "")}${phase ? action("cancel", "취소") : ""}<span class="push sub">${phase ? (phase === 1 ? "녹음 중" : "전사 및 교정 중") : state.hooked ? "누르고 말하기" : cfg.key.length ? state.hotkeyNote || "다른 앱에서 사용 중 · 해제되면 자동 연결" : ""}</span>${phase ? "" : action("key", esc(keyText(cfg.key)), "keyboard", "btn")}</div><hr style="margin-top:32px"><header><h2>최근 기록</h2>${action("go:1", "전체 기록", "history")}</header>${entries(rows.slice(0, 5), false)}`
   );
 }
 function filtered() {
@@ -336,6 +336,9 @@ async function serverEditor() {
     llm_provider: "off",
     ...config,
   };
+  // A filled-in copy would pin correction to the old address and hide the key sharing.
+  if (v.stt_provider === "custom" && v.llm_base === v.stt_base) v.llm_base = "";
+  if (v.big === v.small) v.big = "";
   const provider = (list, id) => list.find((p) => p.id === id);
   const input = (key, label, example = "", type = "text") =>
     `<label>${label}<input name="${key}" type="${type}" value="${esc(v[key])}" placeholder="${esc(example)}"></label>`;
@@ -795,7 +798,7 @@ async function boot() {
   });
   await listen("done", async (v) => {
     await reload();
-    if (v.open) detail(v.row);
+    if (v.open && !D.open) detail(v.row);
   });
   await listen("notice", toast);
   update(await api("state"));

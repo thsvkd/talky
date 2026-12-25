@@ -111,6 +111,7 @@ fn rtzr_authenticates_submits_and_polls() {
             json!({"access_token":"JWT","expire_at":4_000_000_000u64}),
         ),
         (200, json!({"id":"abc"})),
+        (502, json!({})),
         (200, json!({"status":"transcribing"})),
         (
             200,

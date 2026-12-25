@@ -167,6 +167,8 @@ fn wav_part(wav: Vec<u8>) -> Result<Part> {
 fn json_part(v: V) -> Result<Part> {
     Ok(Part::text(v.to_string()).mime_str("application/json")?)
 }
+/// Also how a file transcription recognises a silent part.
+pub const NO_SPEECH: &str = "음성을 찾을 수 없습니다.";
 pub fn auth_error(status: u16, body: &str) -> bool {
     matches!(status, 401 | 403) || status == 400 && body.contains("API_KEY_INVALID")
 }
@@ -392,7 +394,7 @@ pub fn transcribe(
         let r: V = send(|| Ok(request(c, s, wav.clone(), words)?.timeout(limit)))?.json()?;
         text(&s.stt_provider, &r)?
     };
-    ensure!(!found.is_empty(), "음성을 찾을 수 없습니다.");
+    ensure!(!found.is_empty(), NO_SPEECH);
     Ok(found)
 }
 
@@ -454,12 +456,16 @@ fn rtzr(
     let mut wait = Duration::from_millis(800);
     while Instant::now() < deadline {
         thread::sleep(wait);
-        let poll = c
+        // The job keeps running on the server, so a lost poll is not the end.
+        let Ok(poll) = c
             .get(format!("{}/transcribe/{id}", s.stt_base))
             .bearer_auth(&bearer)
-            .send()?;
+            .send()
+        else {
+            continue;
+        };
         // Polling too fast is refused; the documented interval is five seconds.
-        if poll.status().as_u16() == 429 {
+        if poll.status().as_u16() == 429 || poll.status().is_server_error() {
             wait = Duration::from_secs(5);
             continue;
         }
@@ -535,7 +541,9 @@ pub fn check(c: &Client, s: &Server, token: &Mutex<Option<(String, u64)>>) -> Re
     let r = request.send()?;
     let status = r.status();
     if s.stt_provider == "clova" {
-        return Ok(!matches!(status.as_u16(), 401 | 403 | 404) && !status.is_server_error());
+        // A wrong address can answer anything; CLOVA always reports a result.
+        return Ok(!matches!(status.as_u16(), 401 | 403)
+            && r.text().unwrap_or_default().contains("\"result\""));
     }
     if status.is_success() {
         return Ok(true);

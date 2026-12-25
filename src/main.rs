@@ -34,6 +34,9 @@ struct Core {
     overlay: AtomicBool,
     last: Mutex<V>,
     pos: Mutex<Option<(i32, i32)>>,
+    /// The overlay is where the user put it; the last move waits to be saved.
+    dragged: AtomicBool,
+    moved: Mutex<Option<Instant>>,
 }
 impl Core {
     fn config(&self) -> V {
@@ -74,16 +77,22 @@ fn layout(app: &AppHandle, reset: bool) -> Result<()> {
     let pos = *s.pos.lock().unwrap();
     // Not every desktop reports the pointer.
     let mouse = rec.cursor_position().ok();
-    let mon = match pos {
-        Some((x, y)) => rec.monitor_from_point(x as f64, y as f64)?,
-        None => None,
-    }
-    .or(match mouse {
-        Some(m) => rec.monitor_from_point(m.x, m.y)?,
-        None => None,
-    })
-    .or(rec.primary_monitor()?)
-    .context("디스플레이")?;
+    // Not monitor_from_point: it takes logical coordinates on macOS and GTK,
+    // and these are physical.
+    let screens = rec.available_monitors()?;
+    let at = |x: i32, y: i32| {
+        screens.iter().find(|m| {
+            let (p, size) = (m.position(), m.size());
+            (p.x..p.x + size.width as i32).contains(&x)
+                && (p.y..p.y + size.height as i32).contains(&y)
+        })
+    };
+    let mon = pos
+        .and_then(|(x, y)| at(x, y))
+        .or(mouse.and_then(|m| at(m.x as i32, m.y as i32)))
+        .cloned()
+        .or(rec.primary_monitor()?)
+        .context("디스플레이")?;
     let area = mon.work_area();
     let scale = mon.scale_factor();
     let (left, top) = (area.position.x, area.position.y);
@@ -95,7 +104,15 @@ fn layout(app: &AppHandle, reset: bool) -> Result<()> {
         (y - height / 2).clamp(top, (bottom - height).max(top)),
     );
     if reset || !rec.is_visible()? {
+        s.dragged.store(false, SeqCst);
         rec.set_size(LogicalSize::new(w, h))?;
+        // macOS would convert a physical point with the current monitor's scale.
+        #[cfg(target_os = "macos")]
+        rec.set_position(tauri::LogicalPosition::new(
+            point.x as f64 / scale,
+            point.y as f64 / scale,
+        ))?;
+        #[cfg(not(target_os = "macos"))]
         rec.set_position(point)?;
         rec.show()?;
     }
@@ -110,7 +127,7 @@ fn state(app: &AppHandle) -> V {
     } else {
         s.mode.lock().unwrap().clone()
     };
-    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note()})
+    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note(),"esc":platform::esc_cancels()})
 }
 fn notify(app: &AppHandle) {
     let _ = app.emit("state", state(app));
@@ -162,7 +179,12 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
         Job::Mic(false) => "Talky".into(),
         _ => "다시 처리".into(),
     };
-    if source.eq_ignore_ascii_case("talky") {
+    // Wayland cannot name the focused window, but it can tell it is ours.
+    let own = external
+        && app
+            .get_webview_window("main")
+            .is_some_and(|w| w.is_focused().unwrap_or(false));
+    if own || source.eq_ignore_ascii_case("talky") {
         target = 0
     }
     let m = cfg["modes"]
@@ -200,10 +222,12 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
                     let _ = app.emit_to("main", "done", json!({"row":item,"open":target==0}));
                 }
                 Err(e) => {
-                    let _ = app.emit("notice", e.to_string());
+                    // The notice lives in the main window, which is hidden
+                    // while dictating into another app.
                     if external {
-                        let _ = app.emit("failed", e.to_string());
+                        show(&app);
                     }
+                    let _ = app.emit("notice", e.to_string());
                 }
             }
         }
@@ -377,21 +401,12 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
             Job::Redo(arg["id"].as_i64().context("기록")?, arg["sound"] == true),
         )?,
         "show" => show(&app),
-        "reset" | "moved" => {
+        "drag" => s.dragged.store(true, SeqCst),
+        "reset" => {
             let mut cfg = s.config();
-            let p = if cmd == "reset" {
-                None
-            } else {
-                let w = app.get_webview_window("rec").unwrap();
-                let pos = w.outer_position()?;
-                let size = w.outer_size()?;
-                Some((
-                    pos.x + size.width as i32 / 2,
-                    pos.y + size.height as i32 / 2,
-                ))
-            };
-            *s.pos.lock().unwrap() = p;
-            cfg["overlay_pos"] = json!(p);
+            *s.pos.lock().unwrap() = None;
+            *s.moved.lock().unwrap() = None;
+            cfg["overlay_pos"] = V::Null;
             persist(&app, cfg)?;
             layout(&app, true)?;
         }
@@ -413,12 +428,16 @@ async fn rpc(
     if window.label() != "main"
         && !matches!(
             cmd.as_str(),
-            "state" | "record" | "stop" | "cancel" | "modes" | "save" | "moved" | "test"
+            "state" | "record" | "stop" | "cancel" | "modes" | "save" | "drag" | "test"
         )
     {
         return Err("지원하지 않는 창입니다.".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
+        // The windows can ask before setup has finished initialising.
+        while app.try_state::<Core>().is_none() {
+            thread::sleep(Duration::from_millis(10));
+        }
         call(app, cmd, arg.unwrap_or_default()).map_err(|e| e.to_string())
     })
     .await
@@ -452,6 +471,8 @@ fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
         hooked: AtomicBool::new(false),
         overlay: AtomicBool::new(false),
         pos: Mutex::new(pos),
+        dragged: AtomicBool::new(false),
+        moved: Mutex::new(None),
     };
     Ok((core, rx))
 }
@@ -514,17 +535,21 @@ fn main() {
     }
 
     if let Err(e) = boot() {
-        if testing() {
-            report(&format!("{e:#}"));
-            std::process::exit(1);
-        }
-        let _ = std::fs::create_dir_all(store::home());
-        let _ = std::fs::write(store::home().join("startup.log"), e.to_string());
-        rfd::MessageDialog::new()
-            .set_title("Talky")
-            .set_description(format!("시작할 수 없습니다. {e}"))
-            .show();
+        fail(&e)
     }
+}
+fn fail(e: &anyhow::Error) -> ! {
+    if testing() {
+        report(&format!("{e:#}"));
+        std::process::exit(1);
+    }
+    let _ = std::fs::create_dir_all(store::home());
+    let _ = std::fs::write(store::home().join("startup.log"), e.to_string());
+    rfd::MessageDialog::new()
+        .set_title("Talky")
+        .set_description(format!("시작할 수 없습니다. {e}"))
+        .show();
+    std::process::exit(1)
 }
 fn boot() -> Result<()> {
     use tauri::{
@@ -535,14 +560,23 @@ fn boot() -> Result<()> {
     if testing() {
         context.config_mut().identifier = "org.talkyapp.desktop.test".into();
     }
-    let (core, rx) = init()?;
+    // Initialised in setup, after the single-instance check: a second
+    // `talky --toggle` only forwards and must not load the model and keyring.
     tauri::Builder::default()
-        .manage(core)
         .plugin(tauri_plugin_single_instance::init(|a, args, _| {
-            run_command(a, command(&args))
+            if a.try_state::<Core>().is_some() {
+                run_command(a, command(&args))
+            }
         }))
         .invoke_handler(tauri::generate_handler![rpc])
         .setup(move |app| {
+            let rx = match init() {
+                Ok((core, rx)) => {
+                    app.manage(core);
+                    rx
+                }
+                Err(e) => fail(&e),
+            };
             let k = platform::key(&app.state::<Core>().config());
             let a = app.handle().clone();
             if testing() {
@@ -575,6 +609,23 @@ fn boot() -> Result<()> {
                         }
                     }
                 });
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::{Menu, MenuItem};
+                // The default menu keeps copy and paste; only its Quit is replaced.
+                let bar = Menu::default(app.handle())?;
+                if let Some(own) = bar.items()?.first().and_then(|i| i.as_submenu()) {
+                    own.remove_at(own.items()?.len() - 1)?;
+                    own.append(&MenuItem::with_id(
+                        app,
+                        "exit",
+                        "Talky 종료",
+                        true,
+                        Some("Cmd+Q"),
+                    )?)?;
+                }
+                app.set_menu(bar)?;
+            }
             let menu = MenuBuilder::new(app)
                 .text("show", "Talky 열기")
                 .text("copy", "최근 결과 복사")
@@ -626,6 +677,17 @@ fn boot() -> Result<()> {
             Ok(())
         })
         .on_window_event(|w, ev| {
+            if let tauri::WindowEvent::Moved(at) = ev {
+                if let Some(s) = w.try_state::<Core>() {
+                    if w.label() == "rec" && s.dragged.load(SeqCst) {
+                        if let Ok(size) = w.outer_size() {
+                            *s.pos.lock().unwrap() =
+                                Some((at.x + size.width as i32 / 2, at.y + size.height as i32 / 2));
+                            *s.moved.lock().unwrap() = Some(Instant::now());
+                        }
+                    }
+                }
+            }
             if w.label() == "main" {
                 match ev {
                     tauri::WindowEvent::CloseRequested { api, .. } => {

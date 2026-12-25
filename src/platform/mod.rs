@@ -158,6 +158,17 @@ pub fn listen(app: AppHandle, rx: mpsc::Receiver<Request>) {
                     }
                 }
             }
+            // Save where the overlay was dragged once it has come to rest.
+            let settled = s
+                .moved
+                .lock()
+                .unwrap()
+                .take_if(|t| t.elapsed() > Duration::from_millis(500));
+            if settled.is_some() {
+                let mut cfg = s.config();
+                cfg["overlay_pos"] = serde_json::json!(*s.pos.lock().unwrap());
+                let _ = persist(&app, cfg);
+            }
             if last.elapsed() > Duration::from_secs(3600) {
                 let cfg = s.config();
                 if let Ok(db) = s.db.lock() {

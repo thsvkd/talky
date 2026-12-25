@@ -78,6 +78,7 @@ const MOUSE: u16 = 0x100;
 
 #[derive(Default)]
 struct State {
+    fired: bool,
     down: HashSet<u16>,
     swallow: HashSet<u16>,
     bound: Key,
@@ -147,7 +148,10 @@ fn handle(state: &Mutex<State>, kind: CGEventType, event: &CGEvent) -> CallbackR
                 && codes(vk).contains(&code)
                 && mask(event.get_flags()) == m
             {
-                s.swallow.insert(code);
+                // Remember the press itself: a tap can end between two polls.
+                if s.swallow.insert(code) {
+                    s.fired = true;
+                }
             }
             if s.swallow.contains(&code) {
                 return CallbackResult::Drop;
@@ -263,6 +267,15 @@ impl Hotkeys for Mac {
         self.state.lock().unwrap().bound = k;
         k.1 == 0 || (self.tapped.is_some() && !codes(k.1).is_empty())
     }
+    fn fired(&mut self) -> bool {
+        std::mem::take(&mut self.state.lock().unwrap().fired)
+    }
+    // Ordinary keys are reported as events; modifiers and buttons are polled.
+    fn edge(&self, (_, k): Key) -> bool {
+        codes(k)
+            .iter()
+            .any(|c| modifier_bit(*c).is_some() || *c >= MOUSE)
+    }
     fn down(&mut self, vk: u32) -> bool {
         let mut s = self.state.lock().unwrap();
         // Locking the screen can swallow a modifier's release.
@@ -302,6 +315,14 @@ pub const ORT_LIB: &str = "libonnxruntime.dylib";
 pub const DEFAULT_KEY: Key = (0, 165);
 pub const TAKEN: &str = "단축키를 쓰려면 시스템 설정의 손쉬운 사용에서 Talky를 허용하세요.";
 pub fn prepare() {}
+pub fn esc_cancels() -> bool {
+    true
+}
+/// macOS has no primary selection.
+pub fn get_primary() -> Option<String> {
+    None
+}
+pub fn set_primary(_: &str) {}
 pub fn overlay(_: &tauri::WebviewWindow) {}
 pub fn release_focus(_: &tauri::AppHandle) {}
 pub fn hotkey_note() -> String {

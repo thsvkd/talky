@@ -1,6 +1,6 @@
 {
   "productName": "Talky",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "org.talkyapp.desktop",
   "build": {
     "frontendDist": "web"
@@ -64,7 +64,7 @@
     ],
     "license": "MIT",
     "category": "Utility",
-    "shortDescription": "Korean dictation with your own transcription server",
+    "shortDescription": "Korean dictation with a transcription API key or your own server",
     "publisher": "Talky contributors"
   }
 }

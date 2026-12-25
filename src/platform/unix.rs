@@ -45,6 +45,11 @@ pub fn clipboard(text: String, target: isize, restore: bool) -> Result<bool> {
     } else {
         None
     };
+    let selection = if restore && target != 0 {
+        super::get_primary()
+    } else {
+        None
+    };
     super::set_text(&text)?;
     if target == 0 || target != super::foreground() {
         return Ok(false);
@@ -60,14 +65,23 @@ pub fn clipboard(text: String, target: isize, restore: bool) -> Result<bool> {
     }
     // Let the new clipboard owner settle before asking for a paste.
     thread::sleep(Duration::from_millis(40));
+    super::set_primary(&text);
     if !super::paste() {
         return Ok(false);
     }
-    if let Some(t) = old {
+    if old.is_some() || selection.is_some() {
         thread::spawn(move || {
             thread::sleep(Duration::from_millis(1800));
-            if super::get_text().as_deref() == Some(text.as_str()) {
-                let _ = super::set_text(&t);
+            // Restore only what nothing else has replaced since.
+            if let Some(t) = old {
+                if super::get_text().as_deref() == Some(text.as_str()) {
+                    let _ = super::set_text(&t);
+                }
+            }
+            if let Some(t) = selection {
+                if super::get_primary().as_deref() == Some(text.as_str()) {
+                    super::set_primary(&t);
+                }
             }
         });
     }

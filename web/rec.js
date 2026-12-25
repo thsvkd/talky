@@ -53,7 +53,7 @@ function draw() {
         toggle +
         '<button class="cancel">' +
         ic("x", 16) +
-        (active ? "취소<kbd>Esc</kbd>" : "닫기") +
+        (active ? "취소" + (escWorks ? "<kbd>Esc</kbd>" : "") : "닫기") +
         "</button></footer>") +
     flip;
   $(".toggle").onclick = () =>
@@ -131,11 +131,14 @@ document.onpointermove = async (e) => {
     Math.hypot(e.screenX - drag[0], e.screenY - drag[1]) > 4
   ) {
     drag = null;
+    await api("drag");
     await T.window.getCurrentWindow().startDragging();
-    await api("moved");
   }
 };
+// Some Wayland desktops cannot report Esc to the app.
+let escWorks = true;
 function update(s) {
+  escWorks = s.esc !== false;
   if (!s.overlay && !s.cfg.dock) {
     over = false;
     wide = false;

@@ -115,9 +115,14 @@ impl Server {
             (s.small, s.big) = Default::default();
         } else {
             // One server of your own for both steps: ask for it once.
-            if llm.id == "custom" && stt.id == "custom" && s.llm_base.is_empty() {
+            if llm.id == "custom"
+                && stt.id == "custom"
+                && (s.llm_base.is_empty() || s.llm_base.trim_end_matches('/') == s.stt_base)
+            {
                 s.llm_base = s.stt_base.clone();
-                s.llm_key = s.stt_key.clone();
+                if s.llm_key.is_empty() {
+                    s.llm_key = s.stt_key.clone();
+                }
             }
             s.llm_base = address(if llm.base.is_empty() {
                 &s.llm_base
@@ -242,6 +247,15 @@ mod tests {
             (s.llm_base.as_str(), s.llm_key.as_str()),
             ("https://example.org/v1", "k")
         );
+        // Saving again with the address filled in still shares the key,
+        // and a key typed for correction is kept.
+        let again = |llm_key: &str| {
+            json!({"stt_provider":"custom","stt_base":"https://example.org/v1","stt_key":"k2",
+                "stt_model":"stt","llm_provider":"custom","llm_base":"https://example.org/v1/",
+                "llm_key":llm_key,"small":"fast"})
+        };
+        assert_eq!(Server::merge(again(""), Some(&s))?.llm_key, "k2");
+        assert_eq!(Server::merge(again("own"), Some(&s))?.llm_key, "own");
         Ok(())
     }
     #[test]
