@@ -57,6 +57,26 @@ pub fn prepare() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 }
+/// The overlay must never take the keyboard from the app being dictated into.
+/// Some compositors focus any "normal" XWayland window that appears.
+pub fn overlay(window: &tauri::WebviewWindow) {
+    use gtk::prelude::GtkWindowExt;
+    if let Ok(w) = window.gtk_window() {
+        w.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
+    }
+}
+/// labwc takes the keyboard away from the target while the overlay is mapped,
+/// and gives it back once it is gone. So hide it before pasting.
+pub fn release_focus(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if !wayland() {
+        return;
+    }
+    if let Some(rec) = app.get_webview_window("rec") {
+        let _ = rec.hide();
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
 static NOTE: Mutex<String> = Mutex::new(String::new());
 pub fn hotkey_note() -> String {
     NOTE.lock().unwrap().clone()

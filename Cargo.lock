@@ -4557,6 +4557,7 @@ dependencies = [
  "cpal",
  "evdev",
  "futures-util",
+ "gtk",
  "keyring",
  "objc2-app-kit",
  "ort",

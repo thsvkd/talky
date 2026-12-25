@@ -302,6 +302,8 @@ pub const ORT_LIB: &str = "libonnxruntime.dylib";
 pub const DEFAULT_KEY: Key = (0, 165);
 pub const TAKEN: &str = "단축키를 쓰려면 시스템 설정의 손쉬운 사용에서 Talky를 허용하세요.";
 pub fn prepare() {}
+pub fn overlay(_: &tauri::WebviewWindow) {}
+pub fn release_focus(_: &tauri::AppHandle) {}
 pub fn hotkey_note() -> String {
     if trusted(false) {
         String::new()

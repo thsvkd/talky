@@ -276,6 +276,9 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
     }
     if target != 0 {
         let paste = cfg["paste"] == true;
+        if paste {
+            platform::release_focus(app);
+        }
         let ok = platform::clipboard(text, if paste { target } else { 0 }, cfg["restore"] == true);
         if !matches!(ok, Ok(true)) {
             let _ = app.emit(

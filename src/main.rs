@@ -551,6 +551,9 @@ fn boot() -> Result<()> {
             if testing() {
                 return Ok(());
             }
+            if let Some(rec) = app.get_webview_window("rec") {
+                platform::overlay(&rec);
+            }
             platform::listen(a.clone(), rx);
             // A desktop may show a dialog first; the windows must not wait.
             let waiting = a.clone();
