@@ -41,7 +41,7 @@ See the [example payloads](server.md). Start with **있는 그대로** (raw) in 
 ## Limits and privacy
 
 - Microphone sessions stop at five minutes. Imported files are limited to 30 minutes.
-- **설정** (settings) controls the hotkey, chime volume, clipboard behavior and retention. Turning off automatic paste still copies dictation from other apps to the clipboard.
+- **설정** (settings) controls the hotkey, chime volume, clipboard behavior and retention. **녹음 중 컴퓨터 소리 끄기** mutes the computer while the microphone is open so that its sound does not reach the transcript. It is on by default. Turning off automatic paste still copies dictation from other apps to the clipboard.
 - By default, Talky keeps text and audio for 30 days in `local.db` under `%LOCALAPPDATA%\Talky\desktop` (Windows), `~/Library/Application Support/Talky` (macOS) or `~/.local/share/talky` (Linux). Choose **새 기록 저장 → 저장 안 함** to stop saving new entries. Existing records and copies held by your server are separate.
 - Stored content is encrypted under your user account: DPAPI on Windows; AES-256-GCM with a key in the Keychain or Secret Service on macOS and Linux, or in a `0600` key file next to the database when no keyring is available. Timestamps and row IDs remain readable. Avoid sharing logs, voice samples or credentials in issues.
 

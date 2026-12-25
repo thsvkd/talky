@@ -4574,6 +4574,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "url",
+ "windows 0.62.2",
  "windows-sys 0.59.0",
  "x11rb",
 ]

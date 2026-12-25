@@ -7,7 +7,7 @@ use std::sync::mpsc;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::*;
+pub use self::windows::*;
 
 #[cfg(unix)]
 mod keys;

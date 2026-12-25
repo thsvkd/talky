@@ -23,7 +23,7 @@ Linux의 단축키, 녹음, 붙여넣기를 끝까지 확인하려면 버려도 
 | 변경 대상 | 시작 지점 | 검증할 동작 |
 | --- | --- | --- |
 | 단축키와 붙여넣기 | [platform](src/platform/mod.rs): [Windows](src/platform/windows.rs), [macOS](src/platform/macos.rs), [Linux](src/platform/linux.rs) | 길게 누르기, 짧게 누르기, 창 전환, 클립보드 복원 |
-| 녹음과 효과음 | [audio.rs](src/audio.rs), [chime.rs](src/chime.rs) | 장치 오류, 음소거, 마이크 종료 이후 재생 |
+| 녹음과 효과음 | [audio.rs](src/audio.rs), [chime.rs](src/chime.rs), [mute.rs](src/mute.rs) | 장치 오류, 컴퓨터 소리 끄기와 복원, 마이크 종료 이후 재생 |
 | 중간 전사와 취소 | [pipeline.rs](src/pipeline.rs) | 남은 음성 처리, 취소 후 붙여넣기 방지 |
 | 서버 설정과 요청 | [server.rs](src/server.rs), [api.rs](src/api.rs) | 기본 주소 검증, 키 비노출, 말투와 숫자 보호 |
 | 기록과 보관 기간 | [store.rs](src/store.rs) | 저장 안 함, 녹음 제외, 만료와 무제한 |

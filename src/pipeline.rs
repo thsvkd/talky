@@ -30,16 +30,21 @@ fn live(
 ) -> Result<(String, Instant)> {
     let core = app.state::<Core>();
     let (device, rx) = audio::mic(cfg["mic"].as_str().unwrap_or(""))?;
+    let session = core.mute.session(cfg);
     if core.phase.load(SeqCst) == 1 {
-        chime::play(cfg, chime::START);
+        let (app, id) = (app.clone(), session.id);
+        chime::play(cfg, chime::START, move || {
+            app.state::<Core>().mute.engage(id, platform::mute)
+        });
     }
     stream(
         &core,
         api,
         || {
             drop(device);
+            drop(session);
             if core.phase.load(SeqCst) == 2 {
-                chime::play(&core.config(), chime::END);
+                chime::play(&core.config(), chime::END, || {});
             }
         },
         rx,

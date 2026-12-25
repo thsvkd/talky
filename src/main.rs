@@ -2,6 +2,7 @@
 mod api;
 mod audio;
 mod chime;
+mod mute;
 mod pipeline;
 mod platform;
 #[cfg(test)]
@@ -37,6 +38,7 @@ struct Core {
     /// The overlay is where the user put it; the last move waits to be saved.
     dragged: AtomicBool,
     moved: Mutex<Option<Instant>>,
+    mute: mute::Mute<platform::Muted>,
 }
 impl Core {
     fn config(&self) -> V {
@@ -277,7 +279,7 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
     let preview =
         new["chimeVolume"].as_u64().unwrap_or(50) != old["chimeVolume"].as_u64().unwrap_or(50);
     if preview && s.phase.load(SeqCst) == 0 && !testing() {
-        chime::play(&new, chime::END);
+        chime::play(&new, chime::END, || {});
     }
     *s.cfg.lock().unwrap() = new;
     notify(app);
@@ -485,6 +487,7 @@ fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
         pos: Mutex::new(pos),
         dragged: AtomicBool::new(false),
         moved: Mutex::new(None),
+        mute: mute::Mute::new(),
     };
     Ok((core, rx))
 }
@@ -732,11 +735,12 @@ fn boot() -> Result<()> {
             }
         })
         .build(context)?
-        .run(|_app, _event| {
+        .run(|app, event| match event {
+            // Quitting ends the process without finishing the recording.
+            tauri::RunEvent::Exit => app.state::<Core>().mute.release(),
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = _event {
-                show(_app);
-            }
+            tauri::RunEvent::Reopen { .. } => show(app),
+            _ => {}
         });
     Ok(())
 }

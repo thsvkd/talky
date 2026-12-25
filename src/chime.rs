@@ -23,14 +23,17 @@ fn scaled(wav: &[u8], level: u64) -> Vec<u8> {
     data
 }
 
-pub fn play(cfg: &Value, wav: &'static [u8]) {
+/// Calls `done` once the sound has ended, or right away when it is off.
+pub fn play(cfg: &Value, wav: &'static [u8], done: impl FnOnce() + Send + 'static) {
     let level = volume(cfg);
-    if level == 0 {
-        return;
-    }
     let _ = thread::Builder::new()
         .name("recording-chime".into())
-        .spawn(move || sound(&scaled(wav, level)));
+        .spawn(move || {
+            if level != 0 {
+                sound(&scaled(wav, level));
+            }
+            done()
+        });
 }
 
 #[cfg(windows)]

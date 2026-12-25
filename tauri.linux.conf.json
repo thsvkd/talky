@@ -26,7 +26,8 @@
         "recommends": [
           "wtype",
           "xdg-desktop-portal",
-          "pipewire-alsa | pulseaudio"
+          "pipewire-alsa | pulseaudio",
+          "pulseaudio-utils"
         ]
       }
     }

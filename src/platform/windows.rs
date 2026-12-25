@@ -1,4 +1,17 @@
 use super::{Hotkeys, Key};
+use ::windows::{
+    core::{Result as ComResult, HSTRING},
+    Win32::{
+        Media::Audio::{
+            eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDevice, IMMDeviceEnumerator,
+            MMDeviceEnumerator,
+        },
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+            COINIT_MULTITHREADED,
+        },
+    },
+};
 use anyhow::{ensure, Result};
 use std::{
     path::PathBuf,
@@ -146,5 +159,45 @@ pub fn crypt(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
         let result = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
         LocalFree(out.pbData as _);
         Ok(result)
+    }
+}
+/// The endpoint ID of the speakers that were muted.
+pub struct Muted(HSTRING);
+impl Drop for Muted {
+    fn drop(&mut self) {
+        let _ = with_devices(|devices| unsafe {
+            volume(&devices.GetDevice(&self.0)?)?.SetMute(false, std::ptr::null())
+        });
+    }
+}
+/// None when the speakers are already muted or there are none.
+pub fn mute() -> Option<Muted> {
+    with_devices(|devices| unsafe {
+        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let volume = volume(&device)?;
+        if volume.GetMute()?.as_bool() {
+            return Ok(None);
+        }
+        let raw = device.GetId()?;
+        let id = HSTRING::from_wide(raw.as_wide());
+        CoTaskMemFree(Some(raw.0 as _));
+        volume.SetMute(true, std::ptr::null())?;
+        Ok(Some(Muted(id)))
+    })
+    .ok()
+    .flatten()
+}
+unsafe fn volume(device: &IMMDevice) -> ComResult<IAudioEndpointVolume> {
+    device.Activate(CLSCTX_ALL, None)
+}
+fn with_devices<T>(f: impl FnOnce(&IMMDeviceEnumerator) -> ComResult<T>) -> ComResult<T> {
+    unsafe {
+        // Fails when the thread already runs COM in another mode, which works too.
+        let started = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let result = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).and_then(|d| f(&d));
+        if started {
+            CoUninitialize();
+        }
+        result
     }
 }

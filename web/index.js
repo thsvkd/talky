@@ -231,6 +231,11 @@ function settings() {
       "",
       `<div class="chime-volume"><input type="range" id="chimeVolume" data-config="chimeVolume" aria-label="효과음 볼륨" min="0" max="100" step="1" value="${Number(cfg.chimeVolume)}" ${cfg.chime ? "" : "disabled"}><output for="chimeVolume">${Number(cfg.chimeVolume)}%</output></div>`,
     ) +
+    item(
+      "녹음 중 컴퓨터 소리 끄기",
+      "스피커 소리가 마이크에 섞이지 않게 하고, 녹음이 끝나면 원래대로 되돌립니다",
+      tog("mute"),
+    ) +
     item("짧게 눌러 연속 녹음", "한 번 더 누르면 녹음을 끝냅니다", tog("tap")) +
     item("자동 붙여넣기", "끄면 클립보드에만 복사합니다", tog("paste")) +
     item(

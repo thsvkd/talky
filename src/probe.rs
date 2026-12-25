@@ -27,6 +27,7 @@ fn timed_public_sample() -> Result<()> {
         pos: Mutex::new(None),
         dragged: AtomicBool::new(false),
         moved: Mutex::new(None),
+        mute: mute::Mute::new(),
     };
     let f = std::fs::File::open(std::env::var("TALKY_PUBLIC_SAMPLE")?)?;
     let mut samples = audio::decode(Box::new(f))?;

@@ -681,6 +681,34 @@ pub fn paste() -> bool {
     }
     wtype() || runtime().block_on(portal_paste()).is_ok()
 }
+fn pactl(args: &[&str]) -> Option<String> {
+    let out = Command::new("pactl")
+        .env("LC_ALL", "C")
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+/// The name of the output that was muted.
+pub struct Muted(String);
+impl Drop for Muted {
+    fn drop(&mut self) {
+        pactl(&["set-sink-mute", &self.0, "0"]);
+    }
+}
+/// None when the output is already muted, or without PulseAudio or PipeWire.
+pub fn mute() -> Option<Muted> {
+    let sink = pactl(&["get-default-sink"])?;
+    if pactl(&["get-sink-mute", &sink])? != "Mute: no" {
+        return None;
+    }
+    pactl(&["set-sink-mute", &sink, "1"])?;
+    Some(Muted(sink))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -19,6 +19,7 @@ use core_graphics::{
 use objc2_app_kit::{NSRunningApplication, NSWorkspace};
 use std::{
     collections::HashSet,
+    ffi::c_void,
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
     thread,
@@ -382,9 +383,121 @@ pub fn paste() -> bool {
     true
 }
 
+#[repr(C)]
+struct Property {
+    selector: u32,
+    scope: u32,
+    element: u32,
+}
+#[link(name = "CoreAudio", kind = "framework")]
+extern "C" {
+    fn AudioObjectGetPropertyData(
+        object: u32,
+        property: *const Property,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: *mut u32,
+        data: *mut u32,
+    ) -> i32;
+    fn AudioObjectSetPropertyData(
+        object: u32,
+        property: *const Property,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: u32,
+        data: *const u32,
+    ) -> i32;
+}
+const fn property(selector: &[u8; 4], scope: &[u8; 4]) -> Property {
+    Property {
+        selector: u32::from_be_bytes(*selector),
+        scope: u32::from_be_bytes(*scope),
+        element: 0,
+    }
+}
+const DEFAULT_OUTPUT: Property = property(b"dOut", b"glob");
+const MUTE: Property = property(b"mute", b"outp");
+const VOLUME: Property = property(b"vmvc", b"outp");
+/// Every property used here holds four bytes.
+fn read(object: u32, property: &Property) -> Option<u32> {
+    let (mut size, mut data) = (4, 0);
+    // SAFETY: `size` limits the write to `data`.
+    let status = unsafe {
+        AudioObjectGetPropertyData(object, property, 0, std::ptr::null(), &mut size, &mut data)
+    };
+    (status == 0).then_some(data)
+}
+fn write(object: u32, property: &Property, data: u32) -> bool {
+    // SAFETY: `data` is four bytes and outlives the call.
+    unsafe { AudioObjectSetPropertyData(object, property, 0, std::ptr::null(), 4, &data) == 0 }
+}
+/// The output device that was silenced and what to put back.
+pub struct Muted {
+    device: u32,
+    property: &'static Property,
+    before: u32,
+}
+impl Drop for Muted {
+    fn drop(&mut self) {
+        write(self.device, self.property, self.before);
+    }
+}
+/// None when the output is already silent or has no control, like many
+/// HDMI displays.
+pub fn mute() -> Option<Muted> {
+    const SYSTEM: u32 = 1;
+    let device = read(SYSTEM, &DEFAULT_OUTPUT)?;
+    // Some devices have a volume but no mute switch.
+    for (property, silent) in [(&MUTE, 1), (&VOLUME, 0f32.to_bits())] {
+        let Some(before) = read(device, property) else {
+            continue;
+        };
+        if before == silent {
+            return None;
+        }
+        if write(device, property, silent) {
+            return Some(Muted {
+                device,
+                property,
+                before,
+            });
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "Mutes the real speakers for a moment"]
+    fn real_output_round_trip() {
+        let device = read(1, &DEFAULT_OUTPUT).unwrap();
+        let wait = || thread::sleep(Duration::from_millis(200));
+        let volume = read(device, &VOLUME);
+        assert_eq!(read(device, &MUTE), Some(0), "unmute the speakers first");
+        let muted = mute().unwrap();
+        wait();
+        assert_eq!(read(device, &MUTE), Some(1));
+        // Already silent: the user's own mute stays.
+        assert!(mute().is_none());
+        drop(muted);
+        wait();
+        assert_eq!(read(device, &MUTE), Some(0));
+        assert_eq!(read(device, &VOLUME), volume);
+        // The fallback for devices without a mute switch.
+        let before = volume.unwrap();
+        assert!(write(device, &VOLUME, 0f32.to_bits()));
+        wait();
+        assert_eq!(read(device, &VOLUME), Some(0f32.to_bits()));
+        drop(Muted {
+            device,
+            property: &VOLUME,
+            before,
+        });
+        wait();
+        assert_eq!(read(device, &VOLUME), volume);
+    }
     #[test]
     fn modifier_mask_matches_key_tuple() {
         let f = CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagCommand;
