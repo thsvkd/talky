@@ -9,6 +9,9 @@ use std::{
 
 /// Answer the requests in order and hand back what was received.
 fn mock(replies: Vec<(u16, V)>) -> (String, mpsc::Receiver<String>) {
+    mock_after(Duration::ZERO, replies)
+}
+fn mock_after(delay: Duration, replies: Vec<(u16, V)>) -> (String, mpsc::Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (tx, rx) = mpsc::channel();
@@ -32,6 +35,7 @@ fn mock(replies: Vec<(u16, V)>) -> (String, mpsc::Receiver<String>) {
                 }
             }
             tx.send(String::from_utf8_lossy(&got).into_owned()).unwrap();
+            thread::sleep(delay);
             let body = body.to_string();
             write!(socket, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         }
@@ -247,4 +251,27 @@ fn real_endpoints_reject_a_fake_key() {
             p.id
         );
     }
+}
+
+/// A home server that has to load the correction model first takes about 8 s.
+#[test]
+fn correction_waits_for_a_model_to_load() {
+    let reply = json!({"choices":[{"finish_reason":"stop","message":{"content":"내일 회의는 세 시에 시작합니다."}}]});
+    let (base, _rx) = mock_after(Duration::from_secs(8), vec![(200, reply)]);
+    let api = crate::api::Api::new(Server {
+        llm_provider: "custom".into(),
+        llm_base: base,
+        small: "small".into(),
+        ..server("custom", "http://127.0.0.1:9".into())
+    })
+    .unwrap();
+    let (text, state) = api.correct(
+        "내일 회의는 세 시에 시작합니다",
+        &json!({"kind":"safe","model":"small","prompt":""}),
+        &json!({"words":[],"pairs":[]}),
+    );
+    assert_eq!(
+        (text.as_str(), state),
+        ("내일 회의는 세 시에 시작합니다.", "교정 완료")
+    );
 }

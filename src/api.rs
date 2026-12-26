@@ -100,9 +100,10 @@ impl Api {
             4096.min(96 + n * 2),
             json!([{"role":"system","content":prompt},{"role":"user","content":format!("<transcript>{text}</transcript>")}]),
         );
+        // Your own server may have to swap models first, which takes about 8 s.
         // Hosted reasoning models need a little longer to answer at all.
         let floor = if server.llm_provider == "custom" {
-            4
+            12
         } else {
             8
         };
