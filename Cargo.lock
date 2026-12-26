@@ -4551,7 +4551,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "ashpd",
- "base64 0.22.1",
+ "base64 0.23.1",
  "core-foundation 0.10.1",
  "core-graphics",
  "cpal",

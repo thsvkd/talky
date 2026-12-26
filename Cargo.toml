@@ -21,7 +21,7 @@ cpal="0.15"
 ort= {version="=2.0.0-rc.10",default-features=false,features= ["std", "load-dynamic", "ndarray"] }
 rustfft="6"
 arboard="3"
-base64="0.22"
+base64="0.23"
 rfd= {version="0.15",default-features=false,features= ["xdg-portal", "tokio"] }
 symphonia= {version="0.5",features= ["all"] }
 [target.'cfg(windows)'.dependencies]
