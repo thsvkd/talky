@@ -221,8 +221,11 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
     let app = app.clone();
     thread::spawn(move || {
         let s = app.state::<Core>();
-        notify(&app);
-        let _ = layout(&app, false);
+        // A recording does this itself, once the microphone is open.
+        if stage != 1 {
+            notify(&app);
+            let _ = layout(&app, false);
+        }
         let result = pipeline::run(&app, job, cfg, target, source);
         let cancelled = s.phase.load(SeqCst) == 3;
         s.overlay.store(false, SeqCst);
@@ -279,7 +282,7 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
     let preview =
         new["chimeVolume"].as_u64().unwrap_or(50) != old["chimeVolume"].as_u64().unwrap_or(50);
     if preview && s.phase.load(SeqCst) == 0 && !testing() {
-        chime::play(&new, chime::END, || {});
+        chime::play(&new, chime::END);
     }
     *s.cfg.lock().unwrap() = new;
     notify(app);

@@ -29,13 +29,15 @@ fn live(
     samples: &mut Vec<i16>,
 ) -> Result<(String, Instant)> {
     let core = app.state::<Core>();
+    // Whatever the computer still plays when the microphone opens gets transcribed.
+    let session = core.mute.session(cfg, platform::mute);
     let (device, rx) = audio::mic(cfg["mic"].as_str().unwrap_or(""))?;
-    let session = core.mute.session(cfg);
-    if core.phase.load(SeqCst) == 1 {
-        let (app, id) = (app.clone(), session.id);
-        chime::play(cfg, chime::START, move || {
-            app.state::<Core>().mute.engage(id, platform::mute)
-        });
+    // Speech waits in `rx` while the overlay appears.
+    notify(app);
+    let _ = layout(app, false);
+    // Muted, nobody would hear it.
+    if core.phase.load(SeqCst) == 1 && !core.mute.active() {
+        chime::play(cfg, chime::START);
     }
     stream(
         &core,
@@ -44,7 +46,7 @@ fn live(
             drop(device);
             drop(session);
             if core.phase.load(SeqCst) == 2 {
-                chime::play(&core.config(), chime::END, || {});
+                chime::play(&core.config(), chime::END);
             }
         },
         rx,
