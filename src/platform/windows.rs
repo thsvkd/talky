@@ -1,10 +1,10 @@
 use super::{Hotkeys, Key};
 use ::windows::{
-    core::{Result as ComResult, HSTRING},
+    core::{Interface, Result as ComResult, HSTRING},
     Win32::{
         Media::Audio::{
-            eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDevice, IMMDeviceEnumerator,
-            MMDeviceEnumerator,
+            eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+            ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -161,34 +161,57 @@ pub fn crypt(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
         Ok(result)
     }
 }
-/// The endpoint ID of the speakers that were muted.
-pub struct Muted(HSTRING);
+/// The session IDs of the apps that were muted.
+pub struct Muted(Vec<HSTRING>);
 impl Drop for Muted {
     fn drop(&mut self) {
-        let _ = with_devices(|devices| unsafe {
-            volume(&devices.GetDevice(&self.0)?)?.SetMute(false, std::ptr::null())
+        each_app(|id, volume| unsafe {
+            if self.0.contains(&id) {
+                let _ = volume.SetMute(false, std::ptr::null());
+            }
         });
     }
 }
-/// None when the speakers are already muted or there are none.
+/// Mutes the apps on every output rather than the default output itself. Mixers
+/// like Voicemeeter ignore that mute and play on through another device, and
+/// some USB speakers stay silent after their own mute is lifted.
+/// None when there is nothing to mute.
+// shortcut: an app that first opens an output during a recording is heard,
+// add an IAudioSessionNotification if that matters.
 pub fn mute() -> Option<Muted> {
-    with_devices(|devices| unsafe {
-        let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
-        let volume = volume(&device)?;
-        if volume.GetMute()?.as_bool() {
-            return Ok(None);
+    let mut muted = Vec::new();
+    each_app(|id, volume| unsafe {
+        let on = volume.GetMute().is_ok_and(|muted| !muted.as_bool());
+        if on && volume.SetMute(true, std::ptr::null()).is_ok() {
+            muted.push(id);
         }
-        let raw = device.GetId()?;
+    });
+    (!muted.is_empty()).then_some(Muted(muted))
+}
+fn each_app(mut f: impl FnMut(HSTRING, &ISimpleAudioVolume)) {
+    let _ = with_devices(|devices| unsafe {
+        let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        for i in 0..outputs.GetCount()? {
+            // An output that was just unplugged must not keep the others from changing.
+            let _ = outputs.Item(i).and_then(|output| apps_on(&output, &mut f));
+        }
+        Ok(())
+    });
+}
+unsafe fn apps_on(
+    output: &IMMDevice,
+    f: &mut impl FnMut(HSTRING, &ISimpleAudioVolume),
+) -> ComResult<()> {
+    let manager: IAudioSessionManager2 = output.Activate(CLSCTX_ALL, None)?;
+    let sessions = manager.GetSessionEnumerator()?;
+    for i in 0..sessions.GetCount()? {
+        let session: IAudioSessionControl2 = sessions.GetSession(i)?.cast()?;
+        let raw = session.GetSessionInstanceIdentifier()?;
         let id = HSTRING::from_wide(raw.as_wide());
         CoTaskMemFree(Some(raw.0 as _));
-        volume.SetMute(true, std::ptr::null())?;
-        Ok(Some(Muted(id)))
-    })
-    .ok()
-    .flatten()
-}
-unsafe fn volume(device: &IMMDevice) -> ComResult<IAudioEndpointVolume> {
-    device.Activate(CLSCTX_ALL, None)
+        f(id, &session.cast()?);
+    }
+    Ok(())
 }
 fn with_devices<T>(f: impl FnOnce(&IMMDeviceEnumerator) -> ComResult<T>) -> ComResult<T> {
     unsafe {
@@ -199,5 +222,27 @@ fn with_devices<T>(f: impl FnOnce(&IMMDeviceEnumerator) -> ComResult<T>) -> ComR
             CoUninitialize();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn silent() -> Vec<bool> {
+        let mut all = Vec::new();
+        each_app(|_, volume| all.push(unsafe { volume.GetMute().unwrap().as_bool() }));
+        all
+    }
+    #[test]
+    #[ignore = "Mutes every app for a moment and needs a desktop session"]
+    fn real_apps_round_trip() {
+        let before = silent();
+        assert!(before.contains(&false), "nothing to mute");
+        let muted = mute().unwrap();
+        assert!(silent().iter().all(|silent| *silent));
+        // Already silent: the user's own mutes stay.
+        assert!(mute().is_none());
+        drop(muted);
+        assert_eq!(silent(), before);
     }
 }
