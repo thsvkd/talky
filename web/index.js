@@ -1,7 +1,7 @@
-// 아이콘 줄, 목록, 상세의 3단 화면. 목록을 보면서 내용을 함께 읽는다.
+// 아이콘 줄, 목록, 상세의 3단 화면. 목록을 보면서 내용을 함께 읽는다. 모델 화면만 캔버스(flow.js)다.
 const PAGES = [
   ["home", "홈", "house"],
-  ["models", "음성 모델", "audio-lines"],
+  ["models", "모델", "audio-lines"],
   ["modes", "모드", "sliders-horizontal"],
   ["words", "단어장", "book-open"],
   ["settings", "설정", "settings"],
@@ -10,7 +10,7 @@ const FAILED = "전사 실패";
 let rows = [],
   devices = [],
   // Connected services and the ones on offer. Keys never reach this window.
-  srv = { config: null, linked: [], stt: [], llm: [] },
+  srv = { config: null, linked: [], fixes: [], stt: [], llm: [] },
   page = "home",
   sel = {},
   tab = "final",
@@ -68,7 +68,7 @@ function fail(e) {
   if (box) box.textContent = text;
   else toast(text);
   // A control may show a value that was not saved.
-  $("#pane").drawn = $("footer").drawn = null;
+  $("#pane").drawn = null;
   render();
 }
 window.onunhandledrejection = (e) => fail(e.reason);
@@ -124,7 +124,8 @@ function selected() {
     if (sel.home === "unsaved" && unsaved) return "unsaved";
     return rowBy(sel.home)?.id ?? found()[0]?.id;
   }
-  if (page === "models") return sel.models || inUse() || "openai";
+  // The canvas keeps its own selection.
+  if (page === "models") return JSON.stringify([F.at, F.form, llmDraft]);
   if (page === "modes")
     return sel.modes === "new" || cfg.modes.some((m) => m.id === sel.modes)
       ? sel.modes
@@ -158,28 +159,7 @@ const lists = {
       })
       .join("");
   },
-  models() {
-    const line = (p) => {
-      const on = linked(p.id),
-        average = wait(rows.filter((r) => r.service === p.id));
-      return item(
-        p.id,
-        esc(label(p.id)),
-        esc(on?.model || p.model || (p.id === "custom" ? "OpenAI 호환 API" : "모델 지정 없음")),
-        inUse() === p.id
-          ? badge("사용 중")
-          : on && average
-            ? `<small class="num">${seconds(average)}</small>`
-            : "",
-      );
-    };
-    const on = srv.stt.filter((p) => linked(p.id)),
-      off = srv.stt.filter((p) => !linked(p.id));
-    return (
-      (on.length ? "<h3>연결됨</h3>" + on.map(line).join("") : "") +
-      (off.length ? "<h3>연결 가능</h3>" + off.map(line).join("") : "")
-    );
-  },
+  models: () => "",
   modes: () =>
     cfg.modes
       .map((m) =>
@@ -204,14 +184,8 @@ const tools = {
   home: () =>
     `<label class="search">${ic("search", 16)}<input id="q" type="search" value="${esc(query)}" placeholder="기록 검색" aria-label="기록 검색"></label>` +
     iconBtn("file", "upload", "파일 열기"),
-  models: () => btn("compare", "같은 녹음으로 비교"),
   modes: () => btn("open:new", "모드 추가", "plus"),
 };
-function correctionPick() {
-  const c = srv.config,
-    id = c?.llm_provider || "off";
-  return `<h3>교정 모델</h3>${item("@llm", esc(label(id, srv.llm) || "교정 안 함"), id === "off" ? "전사한 문장을 그대로 사용합니다" : esc(c.small), ic("chevron-right", 16))}`;
-}
 
 // 상세
 const panes = {
@@ -257,10 +231,7 @@ const panes = {
         `<div class="row">${btn("copy", "복사", "copy", "primary")}${r.audio ? btn("replay", "다시 전사", "rotate-ccw", "", busy) : ""}${r.id ? btn("reformat", "다시 교정", "sparkles", "", busy) : ""}${remove}</div>`,
     ];
   },
-  models() {
-    const id = selected();
-    return id === "@llm" ? correctionPane() : servicePane(provider(id));
-  },
+  models: () => ["", "", flowFrame],
   modes() {
     const fresh = selected() === "new",
       m = fresh
@@ -312,7 +283,7 @@ const panes = {
     return [
       "자동 치환",
       "받아쓴 뒤 항상 바꿀 표현입니다",
-      `<form class="add" data-form="pair">${input("name", "", 'maxlength="300" placeholder="인식된 표현" aria-label="인식된 표현"')}${ic("arrow-right", 16)}${input("to", "", 'maxlength="300" placeholder="바꿀 표현" aria-label="바꿀 표현"')}<button class="btn primary">${ic("plus", 16)}추가</button>${errorLine}</form><div>${cfg.pairs.map(([a, b], i) => `<div class="set"><div class="row"><span class="dim">${esc(a)}</span>${ic("arrow-right", 14)}<b>${esc(b)}</b></div>${iconBtn("delpair:" + i, "trash-2", a + " 삭제")}</div>`).join("")}</div>`,
+      pairsPane(),
     ];
   },
   settings() {
@@ -320,6 +291,8 @@ const panes = {
     return [name, "", `<div>${body()}</div>`];
   },
 };
+const pairsPane = () =>
+  `<form class="add" data-form="pair">${input("name", "", 'maxlength="300" placeholder="인식된 표현" aria-label="인식된 표현"')}${ic("arrow-right", 16)}${input("to", "", 'maxlength="300" placeholder="바꿀 표현" aria-label="바꿀 표현"')}<button class="btn primary">${ic("plus", 16)}추가</button>${errorLine}</form><div>${cfg.pairs.map(([a, b], i) => `<div class="set"><div class="row"><span class="dim">${esc(a)}</span>${ic("arrow-right", 14)}<b>${esc(b)}</b></div>${iconBtn("delpair:" + i, "trash-2", a + " 삭제")}</div>`).join("")}</div>`;
 const errorLine = '<p class="error" role="alert"></p>';
 function emptyHome() {
   const [icon, title, text, action] = query
@@ -343,7 +316,7 @@ function emptyHome() {
             "아직 받아쓴 내용이 없습니다",
             state.hooked
               ? `<kbd>${esc(keyText(cfg.key))}</kbd> 키를 누른 채 말해 보세요. 오디오 파일을 끌어 놓아도 됩니다.`
-              : "아래 녹음 버튼을 눌러 보세요. 오디오 파일을 끌어 놓아도 됩니다.",
+              : "목록 아래의 녹음 버튼을 눌러 보세요. 오디오 파일을 끌어 놓아도 됩니다.",
             "",
           ];
   return [
@@ -358,13 +331,12 @@ const playerRow = (r) =>
     : "";
 function servicePane(p) {
   const on = linked(p.id),
-    used = inUse() === p.id,
     custom = p.id === "custom",
     mine = rows.filter((r) => r.service === p.id && r.live && r.state !== FAILED);
   const status = {
-    undefined: ["check", "연결됨", used ? "지금 받아쓰기에 사용하고 있습니다." : "언제든 바꿔 쓸 수 있습니다.", "ok"],
+    undefined: ["check", "연결됨", inUse() === p.id ? "지금 받아쓰기에 사용하고 있습니다." : "언제든 바꿔 쓸 수 있습니다.", "ok"],
     busy: ["loader", "연결 확인 중", "서비스의 응답을 기다리고 있습니다.", ""],
-    true: ["check", "연결 확인 완료", used ? "지금 받아쓰기에 사용하고 있습니다." : "언제든 바꿔 쓸 수 있습니다.", "ok"],
+    true: ["check", "연결 확인 완료", inUse() === p.id ? "지금 받아쓰기에 사용하고 있습니다." : "언제든 바꿔 쓸 수 있습니다.", "ok"],
     false: ["circle-alert", "연결을 확인하지 못했습니다", "키와 주소, 모델 이름을 확인하세요.", ""],
   }[checks[p.id]];
   const secret = (name, title) =>
@@ -388,39 +360,31 @@ function servicePane(p) {
     (p.id === "azure" || p.id === "clova"
       ? ""
       : field("모델", input("model", on?.model, `placeholder="${esc(p.model || "whisper-1")}"`)));
-  return [
-    esc(label(p.id)),
-    esc(p.note) ||
-      (custom
-        ? "녹음하는 동안에도 음성을 나눠 보내 중간 결과를 보여 줍니다"
-        : "녹음이 끝나면 한 번에 보냅니다"),
+  return (
+    `<p class="dim">${esc(p.note) || (custom ? "녹음하는 동안에도 음성을 나눠 보내 중간 결과를 보여 줍니다." : "녹음이 끝나면 한 번에 보냅니다.")}</p>` +
     (on
       ? alertBox(...status) +
         facts([
           ["모델", esc(on.model) || "서비스가 정함"],
           ["평균 대기", mine.length ? `${seconds(wait(mine))} · ${mine.length}회` : "아직 기록 없음"],
         ]) +
-        `<div class="row">${btn("use:" + p.id, used ? "사용 중" : "이 모델 사용", used ? "check" : "", "primary", used || phase ? "disabled" : "")}${btn("check:" + p.id, "연결 확인", "refresh-cw", "", checks[p.id] === "busy" ? "disabled" : "")}${btn("unlink:" + p.id, "연결 끊기", "", "ghost", phase ? "disabled" : "")}</div><hr><h3>연결 설정</h3>`
+        `<div class="row">${btn("check:" + p.id, "연결 확인", "refresh-cw", "", checks[p.id] === "busy" ? "disabled" : "")}${btn("unlink:" + p.id, "연결 끊기", "", "ghost", phase ? "disabled" : "")}</div><hr><h3>연결 설정</h3>`
       : "") +
-      `<form data-form="link:${p.id}" autocomplete="off">${form}<small>연결하면 녹음을 이 서비스로 보냅니다.${custom ? "" : p.id === "elevenlabs" ? "" : " 단어장의 용어도 함께 보냅니다."} 신뢰하는 곳만 연결하세요.</small>${errorLine}<div class="row"><button class="btn ${on ? "" : "primary"}">저장하고 연결 확인</button></div></form>`,
-  ];
+      `<form data-form="link:${p.id}" autocomplete="off">${form}<small>연결하면 녹음을 이 서비스로 보냅니다.${custom ? "" : p.id === "elevenlabs" ? "" : " 단어장의 용어도 함께 보냅니다."} 신뢰하는 곳만 연결하세요.</small>${errorLine}<div class="row"><button class="btn ${on ? "" : "primary"}">저장하고 연결 확인</button></div></form>`
+  );
 }
 function correctionPane() {
   if (!srv.config)
-    return [
-      "교정 모델",
-      "",
-      alertBox("circle-alert", "음성 모델이 필요합니다", "음성 모델을 먼저 연결하면 교정 모델을 고를 수 있습니다."),
-    ];
-  const c = srv.config,
-    id = llmDraft || c.llm_provider,
+    return alertBox("circle-alert", "음성 모델이 필요합니다", "음성 모델을 먼저 연결하면 교정 모델을 고를 수 있습니다.");
+  const now = combo(F.at[0]).llm,
+    id = llmDraft || now || "openai",
     p = provider(id, srv.llm),
-    same = id === c.llm_provider,
+    kept = fixBy(id),
     custom = id === "custom",
-    shared = linked(id);
-  // A filled-in copy would pin correction to an address it only borrows.
-  const keep = same && !custom && !srv.borrowed,
-    hint = keep
+    shared = linked(id),
+    used = id === srv.config.llm_provider;
+  const hint =
+    kept && !custom && !kept.borrowed
       ? "저장된 키를 유지하려면 비워 두세요"
       : shared
         ? custom
@@ -429,35 +393,30 @@ function correctionPane() {
         : custom
           ? "비우면 인증 없이 연결"
           : "";
-  const base = same && !(custom && c.llm_base === shared?.base) ? c.llm_base : "";
-  return [
-    "교정 모델",
-    "전사한 문장의 띄어쓰기와 문장부호를 다듬습니다",
-    `<form data-form="correction" autocomplete="off">${field("서비스", select('name="llm_provider"', srv.llm.map((x) => [x.id, label(x.id, srv.llm)]), id))}` +
-      (id === "off"
-        ? ""
-        : (custom
-            ? field("API 기본 주소", input("llm_base", base, `placeholder="${shared ? "비우면 음성 모델에 연결한 서버 사용" : "https://example.org/v1"}"`))
-            : "") +
-          field(
-            "API 키",
-            input(
-              "llm_key",
-              "",
-              `type="password" autocomplete="off" placeholder="${hint}"`,
-            ),
-          ) +
-          `<div class="two">${field("기본 모델", input("small", same ? c.small : "", `placeholder="${esc(p.model || "small")}"`))}${field("고급 모델", input("big", same && c.big !== c.small ? c.big : "", 'placeholder="비우면 기본 모델 사용"'))}</div><small>전사한 문장과 단어장의 용어를 이 서비스로 보냅니다.</small>`) +
-      `${errorLine}<div class="row"><button class="btn primary">저장</button>${same && id !== "off" ? btn("verify", "연결 확인", "refresh-cw") : ""}</div></form>` +
-      (llmDown && same && id !== "off"
-        ? alertBox("circle-alert", "연결을 확인하지 못했습니다", "키와 주소, 모델 이름을 확인하세요.")
-        : ""),
-  ];
+  // A filled-in copy would pin correction to an address it only borrows.
+  const base = custom && kept && kept.base !== shared?.base ? kept.base : "";
+  return (
+    (llmDown && used
+      ? alertBox("circle-alert", "연결을 확인하지 못했습니다", "키와 주소, 모델 이름을 확인하세요.")
+      : "") +
+    `<form data-form="correction" autocomplete="off">${field("서비스", select('name="llm_provider"', srv.llm.filter((x) => x.id !== "off").map((x) => [x.id, label(x.id, srv.llm)]), id))}` +
+    (custom
+      ? field("API 기본 주소", input("llm_base", base, `placeholder="${shared ? "비우면 음성 모델에 연결한 서버 사용" : "https://example.org/v1"}"`))
+      : "") +
+    field("API 키", input("llm_key", "", `type="password" autocomplete="off" placeholder="${hint}"`)) +
+    `<div class="two">${field("기본 모델", input("small", kept?.small, `placeholder="${esc(p.model || "small")}"`))}${field("고급 모델", input("big", kept && kept.big !== kept.small ? kept.big : "", 'placeholder="기본 모델과 같음"'))}</div><small>전사한 문장과 단어장의 용어를 이 서비스로 보냅니다.</small>${errorLine}<div class="row"><button class="btn primary">저장</button>${used ? btn("verify", "연결 확인", "refresh-cw") : ""}${kept ? btn("forget:" + id, "설정 삭제", "", "ghost") : ""}</div></form>`
+  );
 }
+const spacing = () =>
+  setting(
+    "끝에 공백 넣기",
+    "이어서 말해도 앞 문장과 붙지 않도록 글자 끝에 공백을 하나 넣습니다",
+    toggle("space", "끝에 공백 넣기"),
+  );
 const settings = {
   general: [
     "일반",
-    "단축키, 붙여넣기, 테마",
+    "단축키, 붙여넣기, 화면",
     () =>
       setting(
         "단축키",
@@ -479,6 +438,7 @@ const settings = {
         "끄면 클립보드에만 복사합니다",
         toggle("paste", "자동 붙여넣기"),
       ) +
+      spacing() +
       setting(
         "이전 텍스트 복원",
         "붙여넣은 뒤 이전 클립보드의 텍스트를 복원합니다",
@@ -491,6 +451,11 @@ const settings = {
           ["dark", "다크"],
           ["light", "라이트"],
         ]),
+      ) +
+      setting(
+        "화면 크기",
+        `${zoomKey}와 +, −로 바꾸고 ${zoomKey}와 0으로 되돌립니다`,
+        choice("zoom", "화면 크기", ZOOMS.map((z) => [z, z + "%"])),
       ) +
       setting(
         "Talky 종료",
@@ -570,13 +535,16 @@ function put(el, html) {
   const a = document.activeElement,
     key =
       el.contains(a) &&
-      ["data-act", "data-config", "name", "id"].find((k) => a.getAttribute(k)),
+      ["data-act", "data-config", "data-flow", "name", "id"].find((k) => a.getAttribute(k)),
     again = key && `[${key}="${CSS.escape(a.getAttribute(key))}"]`,
+    caret = key ? a.selectionStart : null,
     top = el.scrollTop;
   el.innerHTML = el.drawn = html;
   el.hidden = !html;
   el.scrollTop = top;
-  if (again) $(again, el)?.focus({ preventScroll: true });
+  const now = again ? $(again, el) : null;
+  now?.focus({ preventScroll: true });
+  if (now && caret != null && now.type !== "number") now.setSelectionRange?.(caret, caret);
 }
 const typing = (e) =>
   e.type === "checkbox"
@@ -589,6 +557,14 @@ const typed = () =>
   $$("#pane form :is([name], #forever)")
     .filter(typing)
     .map((e) => [e.name ? `[name="${e.name}"]` : "#" + e.id, e.value, e.checked]);
+function retype(list) {
+  for (const [at, value, checked] of list) {
+    const el = $("#pane form " + at);
+    if (!el) continue;
+    if (el.type === "checkbox") el.checked = checked;
+    else if (el.value !== value) el.value = value;
+  }
+}
 /** Draw the open pane from scratch, without what was typed. */
 function redraw() {
   shown = "";
@@ -597,7 +573,10 @@ function redraw() {
 }
 function render() {
   if (!cfg) return;
-  const down = checks[inUse()] === false || llmDown;
+  const flow = page === "models";
+  if (flow) settleFlow();
+  document.body.classList.toggle("wide", flow);
+  const down = checks[inUse()] === false || (llmDown && inService().fix);
   put(
     $(".rail"),
     '<img src="talky.svg" alt="Talky" width="28" height="28">' +
@@ -613,7 +592,7 @@ function render() {
     $(".tool").page = page;
   }
   put($(".items"), lists[page]());
-  put($(".under"), page === "models" ? correctionPick() : "");
+  put($(".under"), page === "home" ? recorder() : "");
   const key = page + ":" + selected();
   const kept = key === shown ? typed() : [];
   if (key !== shown) stopAudio();
@@ -624,19 +603,15 @@ function render() {
       ? `<header><h2>${title}</h2>${sub ? `<small>${sub}</small>` : ""}</header>`
       : "") + `<div class="stack">${body}</div>`,
   );
+  if (flow) renderFlow();
   // A redraw must not throw away what is being typed.
-  for (const [at, value, checked] of kept) {
-    const el = $("#pane form " + at);
-    if (!el) continue;
-    if (el.type === "checkbox") el.checked = checked;
-    else if (el.value !== value) el.value = value;
-  }
+  retype(kept);
   if ($("#forever")) $("#days").disabled = $("#forever").checked;
-  if (key !== shown) $("main").scrollTop = 0;
+  if (key !== shown) (($(".flow aside") || $("main")).scrollTop = 0);
   shown = key;
   drawNow();
-  put($("footer"), footer());
 }
+const flowing = () => page === "models" && phase === 1;
 function drawNow() {
   const on = phase && phase !== 3 && page === "home";
   put(
@@ -646,29 +621,22 @@ function drawNow() {
       : "",
   );
   cancelAnimationFrame(anim);
-  if (on) meter();
+  if (on || (flowing() && state.trying)) meter();
 }
-function footer() {
-  const rec =
-    phase === 1
-      ? btn("stop", "녹음 끝내기", "square", "rec")
-      : phase
-        ? btn("stop", "받아쓰는 중", "loader", "rec", "disabled")
-        : btn("record", "녹음", "mic", "rec");
+function recorder() {
+  if (phase === 1)
+    return btn("stop", "녹음 끝내기", "square", "rec") + btn("cancel", "취소", "", "ghost");
+  if (phase)
+    return (
+      btn("stop", "받아쓰는 중", "loader", "rec", "disabled") +
+      (phase === 2 ? btn("cancel", "취소", "", "ghost") : "")
+    );
   const hint = state.hooked
     ? `또는 <kbd>${esc(keyText(cfg.key))}</kbd> 누르고 말하기`
     : cfg.key.length
       ? esc(state.hotkeyNote) || "단축키를 다른 앱에서 사용 중입니다"
       : "";
-  const today = rows.filter(
-    (r) => r.state !== FAILED && day(r.time) === "오늘",
-  );
-  const average = wait(today);
-  return (
-    `<span class="row">${rec}${phase === 1 || phase === 2 ? btn("cancel", "취소", "", "ghost") : `<span class="hint clip">${hint}</span>`}</span>` +
-    `<span class="picks">${choice("mic", "마이크", micList())}${choice("active", "모드", modeList())}${srv.linked.length ? select('data-use aria-label="음성 모델"', srv.linked.map((s) => [s.id, label(s.id)]), inUse()) : btn("go:models", "음성 모델 연결")}</span>` +
-    `<span class="tot num">오늘 ${today.reduce((n, r) => n + r.text.length, 0).toLocaleString()}자${average ? " · 평균 " + seconds(average) : ""}</span>`
-  );
+  return btn("record", "녹음", "mic", "rec") + `<small>${hint}</small>`;
 }
 function meter() {
   const c = $("#meter");
@@ -727,6 +695,8 @@ function open(id) {
 }
 function go(to, id) {
   page = to;
+  F.form = "";
+  F.at = to === "models" && !srv.config ? [0, "stt"] : null;
   query = "";
   $(".tool").drawn = $(".tool").page = null;
   if (id) sel[to] = id;
@@ -753,48 +723,36 @@ function confirmAction(title, desc, name, fn) {
     D.close();
   };
 }
-function compare() {
-  const current = page === "home" && rowBy(selected()),
-    usable = (r) => r?.audio && r.duration <= 300,
-    r = usable(current) ? current : rows.find(usable),
-    list = srv.linked;
-  if (list.length < 2)
-    return dialog(
-      "같은 녹음으로 비교",
-      "<p>비교하려면 음성 모델을 두 개 이상 연결하세요.</p>",
-    );
-  if (!r)
-    return dialog(
-      "같은 녹음으로 비교",
-      "<p>비교에 쓸 녹음이 없습니다. 기록에 녹음을 함께 저장하도록 설정한 뒤 한 번 받아써 보세요. 5분 이하의 녹음만 비교할 수 있습니다.</p>",
-    );
-  dialog(
-    "같은 녹음으로 비교",
-    `<p>${day(r.time)} ${time(r.time)}에 녹음한 ${elapsed(r.duration)} 길이의 음성을 아래 서비스에 각각 보냅니다. 클라우드 서비스에는 단어장의 용어도 함께 보낼 수 있습니다. 서비스마다 요금이 나올 수 있습니다.</p><div>${list.map((s) => `<div class="cmp" data-service="${s.id}"><div><b>${esc(label(s.id))}</b><small class="num">${esc(s.model)}</small></div><p></p>${s.id === inUse() ? badge("사용 중") : btn("pick:" + s.id, "사용")}</div>`).join("")}</div><div class="row end">${btn("runcompare:" + r.id, "보내고 비교", "", "primary")}</div>`,
-  );
+// 화면 크기
+const ZOOMS = [70, 80, 90, 100, 110, 125, 150, 175, 200],
+  mac = /Mac/.test(navigator.platform),
+  zoomKey = mac ? "Cmd" : "Ctrl";
+let zooming = Promise.resolve();
+/** Go one size up or down, or back to 100%. One key press at a time. */
+function zoom(way) {
+  zooming = zooming
+    .then(async () => {
+      const now = cfg.zoom || 100,
+        next = !way
+          ? 100
+          : way > 0
+            ? ZOOMS.find((z) => z > now)
+            : ZOOMS.filter((z) => z < now).pop();
+      if (next && next !== now) await save({ zoom: next });
+      toast(`화면 크기 ${cfg.zoom || 100}%`);
+    })
+    .catch(fail);
 }
-async function runCompare(id) {
-  const lines = $$(".cmp", D);
-  $("[data-act^=runcompare]", D).disabled = true;
-  await Promise.all(
-    lines.map(async (line) => {
-      const text = $("p", line);
-      text.textContent = "전사하는 중";
-      text.className = "dim";
-      try {
-        const got = await api("compare", { id, service: line.dataset.service });
-        text.textContent = got.text;
-        text.className = "";
-        $("small", line).textContent = seconds(got.seconds);
-      } catch (e) {
-        text.textContent = String(e);
-        text.className = "bad";
-      }
-    }),
-  );
-  const again = $("[data-act^=runcompare]", D);
-  if (again) again.disabled = false;
-}
+document.addEventListener("keydown", (e) => {
+  if (editor || e.altKey || !(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
+  // Layouts put + in different places; an input method may hide the character.
+  const way =
+    { "+": 1, "=": 1, "-": -1, _: -1, 0: 0 }[e.key] ??
+    { Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1, Digit0: 0, Numpad0: 0 }[e.code];
+  if (way === undefined) return;
+  e.preventDefault();
+  zoom(way);
+});
 
 // 녹음 듣기
 function stopAudio() {
@@ -900,7 +858,7 @@ document.onchange = async (e) => {
     llmDraft = el.value;
     return redraw();
   }
-  if ("use" in el.dataset) return use(el.value);
+  if (el.dataset.flow in flowChanges) return flowChanges[el.dataset.flow](el.value);
   if (!k) return;
   const v =
     typeof cfg[k] === "number"
@@ -918,14 +876,15 @@ document.onchange = async (e) => {
 };
 document.oninput = (e) => {
   const el = e.target;
-  if (el.id === "chimeVolume") el.nextElementSibling.value = el.value + "%";
+  if (el.dataset.flow === "prompt") typePrompt(el);
+  else if (el.id === "chimeVolume") el.nextElementSibling.value = el.value + "%";
   else if (el.id === "seek") {
     if (player) player.currentTime = Number(el.value);
   } else if (el.id === "q") {
     query = el.value;
     delete sel.home;
     render();
-  } else if (el.closest("#pane form"))
+  } else if (page !== "models" && el.closest("#pane form"))
     // Stay here even if the mode or service in use changes.
     sel[page] = selected();
 };
@@ -937,6 +896,10 @@ const forms = {
     await services();
     redraw();
     const ok = await acts.check(id);
+    if (ok && F.form === "stt:" + id) {
+      if (F.at[0]) F.tries[F.at[0] - 1].stt = id;
+      acts.form("");
+    }
     toast(
       !ok
         ? "저장했지만 연결을 확인하지 못했습니다"
@@ -946,13 +909,19 @@ const forms = {
     );
   },
   async correction(data) {
-    await api("correction", data);
-    llmDraft = null;
+    const i = F.at[0];
+    await api("correction", { ...data, use: !i });
     await services();
-    redraw();
-    await verify();
+    if (i) await useFixer(i, data.llm_provider);
+    else {
+      await turnOnFix();
+      await verify();
+    }
+    const down = !i && llmDown;
+    if (!down) acts.form("");
+    else redraw();
     toast(
-      llmDown
+      down
         ? "저장했지만 연결을 확인하지 못했습니다"
         : "교정 모델을 저장했습니다",
     );
@@ -1027,6 +996,7 @@ document.onsubmit = async (e) => {
   }
 };
 const acts = {
+  ...flowActs,
   go,
   open,
   tab(id) {
@@ -1056,12 +1026,6 @@ const acts = {
         : "연결을 확인하지 못했습니다",
     );
   },
-  compare,
-  runcompare: (id) => runCompare(Number(id)),
-  async pick(id) {
-    await use(id);
-    D.close();
-  },
   unlink(id) {
     const next = srv.linked.find((s) => s.id !== id),
       c = srv.config;
@@ -1073,13 +1037,14 @@ const acts = {
           : next
             ? ` 이제 녹음은 ${label(next.id)}(으)로 보냅니다.`
             : " 다른 음성 모델을 연결할 때까지 받아쓸 수 없고, 교정 모델 설정도 함께 지워집니다.") +
-        (next && srv.borrowed && c.llm_provider === id
+        (next && fixBy(id)?.borrowed && c.llm_provider === id
           ? " 이 키를 함께 쓰던 교정도 꺼집니다."
           : ""),
       "연결 끊기",
       async () => {
         await api("unlink", id);
         delete checks[id];
+        F.form = "";
         await services();
         if (!srv.config || srv.config.llm_provider === "off") llmDown = false;
       },
@@ -1138,7 +1103,7 @@ document.onclick = async (e) => {
   const b = e.target.closest("[data-act]");
   if (!b) return;
   const [name, ...rest] = b.dataset.act.split(":");
-  if (!state.configured && ["file", "record"].includes(name)) {
+  if (!state.configured && ["file", "record", "try"].includes(name)) {
     go("models");
     return toast("음성 모델을 먼저 연결하세요");
   }
@@ -1161,6 +1126,7 @@ async function boot() {
     if (v.open && !typed().length && !D.open) go("home", v.row.id || "unsaved");
   });
   await listen("notice", toast);
+  await listen("clip", recorded);
   accept(await api("state"));
   srv = await api("server");
   await reload();
@@ -1181,8 +1147,8 @@ async function selfTest() {
   try {
     for (const [id] of PAGES) {
       go(id);
-      need($(".items").children.length || id === "home", id + " list");
-      for (const b of $$(".items .it, .under .it")) {
+      need($(".items").children.length || ["home", "models"].includes(id), id + " list");
+      for (const b of $$(".items .it")) {
         open(b.dataset.act.slice(5));
         need($("#pane .stack").textContent.trim(), b.dataset.act);
       }
@@ -1193,19 +1159,28 @@ async function selfTest() {
     need(getComputedStyle(level).position !== "fixed", "volume style");
     toast("test");
     need($("#toast").value === "test", "toast");
-    go("models", "openai");
+    go("models");
+    need($$(".node").length === 5 - 1 && $(".plus"), "canvas");
+    acts.form("stt:openai");
     need($("input[name=key]")?.value === "", "service form");
     $("input[name=model]").value = "typed";
     $("#pane").drawn = null;
     render();
     need($("input[name=model]").value === "typed", "redraw lost typing");
+    const width = innerWidth;
+    await save({ zoom: 125 });
+    for (let n = 0; Math.abs(innerWidth * 1.25 - width) > 3; n++) {
+      need(n < 40, `zoom ${width} ${innerWidth}`);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    await save({ zoom: 100 });
     await document.fonts.load("500 15px Talky", "받아쓰기");
     await document.fonts.ready;
     need(document.fonts.check("500 15px Talky"), "font");
     await api("test", "main");
   } catch (e) {
     console.error(e);
-    await api("test", "error");
+    await api("test", String(e?.message || e));
   }
 }
 boot();

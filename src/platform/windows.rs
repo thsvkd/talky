@@ -1,10 +1,14 @@
 use super::{Hotkeys, Key};
 use ::windows::{
-    core::{Interface, Result as ComResult, HSTRING},
+    core::{Interface, Result as ComResult, HSTRING, PWSTR},
     Win32::{
         Media::Audio::{
-            eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
-            ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+            eConsole, eRender, AudioSessionStateActive, AudioSessionStateExpired,
+            Endpoints::IAudioEndpointVolume, IAudioClient, IAudioRenderClient,
+            IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+            ISimpleAudioVolume, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+            DEVICE_STATE_ACTIVE, WAVEFORMATEX,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
@@ -16,6 +20,7 @@ use anyhow::{ensure, Result};
 use std::{
     path::PathBuf,
     ptr::{null, null_mut},
+    sync::Mutex,
     thread,
     time::Duration,
 };
@@ -161,15 +166,64 @@ pub fn crypt(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
         Ok(result)
     }
 }
-/// The session IDs of the apps that were muted.
+/// What Talky silenced and has not given back yet. Windows remembers the mute of
+/// an app that closes its output, and applies it when the app plays again.
+struct Ours {
+    recording: bool,
+    watching: bool,
+    apps: Vec<HSTRING>,
+}
+static OURS: Mutex<Ours> = Mutex::new(Ours {
+    recording: false,
+    watching: false,
+    apps: Vec::new(),
+});
+impl Ours {
+    fn give_back(&mut self, kept: &[HSTRING]) {
+        let mut found = Vec::new();
+        each_app(|app| unsafe {
+            if self.apps.contains(&app.id)
+                && !kept.contains(&app.instance)
+                && app.volume.SetMute(false, null()).is_ok()
+            {
+                found.push(app.id.clone());
+            }
+        });
+        self.apps.retain(|id| !found.contains(id));
+    }
+}
+/// The sessions that were already silent, which stay so.
 pub struct Muted(Vec<HSTRING>);
 impl Drop for Muted {
     fn drop(&mut self) {
-        each_app(|id, volume| unsafe {
-            if self.0.contains(&id) {
-                let _ = volume.SetMute(false, std::ptr::null());
-            }
-        });
+        let mut ours = OURS.lock().unwrap();
+        ours.recording = false;
+        ours.give_back(&self.0);
+        if ours.apps.is_empty() || ours.watching {
+            return;
+        }
+        let kept = std::mem::take(&mut self.0);
+        ours.watching = thread::Builder::new()
+            .name("sound-restore".into())
+            .spawn(move || wait_for_closed_apps(&kept))
+            .is_ok();
+    }
+}
+// shortcut: quitting Talky before the app plays again leaves that app muted in
+// the volume mixer, save the list if that matters.
+fn wait_for_closed_apps(kept: &[HSTRING]) {
+    let mut pause = 1;
+    loop {
+        thread::sleep(Duration::from_secs(pause));
+        pause = (pause + 1).min(30);
+        let mut ours = OURS.lock().unwrap();
+        if !ours.recording {
+            ours.give_back(kept);
+        }
+        if ours.apps.is_empty() {
+            ours.watching = false;
+            return;
+        }
     }
 }
 /// Mutes the apps on every output rather than the default output itself. Mixers
@@ -179,16 +233,102 @@ impl Drop for Muted {
 // shortcut: an app that first opens an output during a recording is heard,
 // add an IAudioSessionNotification if that matters.
 pub fn mute() -> Option<Muted> {
-    let mut muted = Vec::new();
-    each_app(|id, volume| unsafe {
-        let on = volume.GetMute().is_ok_and(|muted| !muted.as_bool());
-        if on && volume.SetMute(true, std::ptr::null()).is_ok() {
-            muted.push(id);
+    let mut ours = OURS.lock().unwrap();
+    let mut kept = Vec::new();
+    each_app(|app| unsafe {
+        if app.volume.GetMute().is_ok_and(|muted| muted.as_bool()) {
+            if !ours.apps.contains(&app.id) {
+                kept.push(app.instance);
+            }
+        } else if app.volume.SetMute(true, null()).is_ok() && !ours.apps.contains(&app.id) {
+            ours.apps.push(app.id);
         }
     });
-    (!muted.is_empty()).then_some(Muted(muted))
+    ours.recording = !ours.apps.is_empty();
+    ours.recording.then_some(Muted(kept))
 }
-fn each_app(mut f: impl FnMut(HSTRING, &ISimpleAudioVolume)) {
+/// Plays a WAV while the other apps are muted. A mixer that passes the default
+/// output on to the speakers is silent too, so this goes straight to every
+/// output an app is using, scaled by the volume of the default output.
+pub fn play_past_mute(wav: &[u8]) {
+    let _ = with_devices(|devices| unsafe {
+        let usual = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let name = owned(usual.GetId()?);
+        let level: IAudioEndpointVolume = usual.Activate(CLSCTX_ALL, None)?;
+        let gain = if level.GetMute()?.as_bool() {
+            0.
+        } else {
+            level.GetMasterVolumeLevelScalar()?
+        };
+        let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let mut playing = Vec::new();
+        for i in 0..outputs.GetCount()? {
+            let output = outputs.Item(i)?;
+            if owned(output.GetId()?) == name {
+                playing.extend(start(&output, wav, 1.));
+                continue;
+            }
+            let mut used = false;
+            let _ = apps_on(&output, &mut |app| used |= app.active);
+            if used {
+                playing.extend(start(&output, wav, gain));
+            }
+        }
+        let bytes_per_second = u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]);
+        let length = (wav.len() - 44) as f64 / f64::from(bytes_per_second);
+        // Extra time for the device buffers to drain.
+        thread::sleep(Duration::from_secs_f64(length + 0.2));
+        Ok(())
+    });
+}
+/// Copies a string that Windows allocated and frees the original.
+unsafe fn owned(raw: PWSTR) -> HSTRING {
+    let text = HSTRING::from_wide(raw.as_wide());
+    CoTaskMemFree(Some(raw.0 as _));
+    text
+}
+/// `wav` has a 44-byte header and mono 16-bit PCM.
+unsafe fn start(output: &IMMDevice, wav: &[u8], gain: f32) -> ComResult<IAudioClient> {
+    let rate = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+    let format = WAVEFORMATEX {
+        wFormatTag: 1,
+        nChannels: 1,
+        nSamplesPerSec: rate,
+        nAvgBytesPerSec: rate * 2,
+        nBlockAlign: 2,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let samples = wav[44..].as_chunks::<2>().0;
+    let frames = samples.len() as u32;
+    let client: IAudioClient = output.Activate(CLSCTX_ALL, None)?;
+    client.Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        i64::from(frames) * 10_000_000 / i64::from(rate) + 1_000_000,
+        0,
+        &format,
+        None,
+    )?;
+    let frames = frames.min(client.GetBufferSize()?);
+    let render: IAudioRenderClient = client.GetService()?;
+    let buffer = render.GetBuffer(frames)?;
+    let buffer = std::slice::from_raw_parts_mut(buffer.cast::<i16>(), frames as usize);
+    for (out, sample) in buffer.iter_mut().zip(samples) {
+        *out = (f32::from(i16::from_le_bytes(*sample)) * gain) as i16;
+    }
+    render.ReleaseBuffer(frames, 0)?;
+    client.Start()?;
+    Ok(client)
+}
+struct App {
+    /// The same whenever the app plays on this output.
+    id: HSTRING,
+    instance: HSTRING,
+    active: bool,
+    volume: ISimpleAudioVolume,
+}
+fn each_app(mut f: impl FnMut(App)) {
     let _ = with_devices(|devices| unsafe {
         let outputs = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
         for i in 0..outputs.GetCount()? {
@@ -198,18 +338,29 @@ fn each_app(mut f: impl FnMut(HSTRING, &ISimpleAudioVolume)) {
         Ok(())
     });
 }
-unsafe fn apps_on(
-    output: &IMMDevice,
-    f: &mut impl FnMut(HSTRING, &ISimpleAudioVolume),
-) -> ComResult<()> {
+/// Every app but Talky, whose chimes must stay audible. A closed app can stay
+/// listed for a while, but changing it then has no lasting effect.
+unsafe fn apps_on(output: &IMMDevice, f: &mut impl FnMut(App)) -> ComResult<()> {
     let manager: IAudioSessionManager2 = output.Activate(CLSCTX_ALL, None)?;
     let sessions = manager.GetSessionEnumerator()?;
     for i in 0..sessions.GetCount()? {
         let session: IAudioSessionControl2 = sessions.GetSession(i)?.cast()?;
-        let raw = session.GetSessionInstanceIdentifier()?;
-        let id = HSTRING::from_wide(raw.as_wide());
-        CoTaskMemFree(Some(raw.0 as _));
-        f(id, &session.cast()?);
+        if session
+            .GetProcessId()
+            .is_ok_and(|id| id == std::process::id())
+        {
+            continue;
+        }
+        let state = session.GetState()?;
+        if state == AudioSessionStateExpired {
+            continue;
+        }
+        f(App {
+            id: owned(session.GetSessionIdentifier()?),
+            instance: owned(session.GetSessionInstanceIdentifier()?),
+            active: state == AudioSessionStateActive,
+            volume: session.cast()?,
+        });
     }
     Ok(())
 }
@@ -230,19 +381,94 @@ mod tests {
     use super::*;
     fn silent() -> Vec<bool> {
         let mut all = Vec::new();
-        each_app(|_, volume| all.push(unsafe { volume.GetMute().unwrap().as_bool() }));
+        each_app(|app| all.push(unsafe { app.volume.GetMute().unwrap().as_bool() }));
         all
     }
     #[test]
     #[ignore = "Mutes every app for a moment and needs a desktop session"]
     fn real_apps_round_trip() {
+        assert!(silent().contains(&false), "nothing to mute");
+        // One app the user silenced: it must stay so.
+        let by_hand = |on: bool| {
+            let mut done = false;
+            each_app(|app| unsafe {
+                if !done && app.volume.GetMute().unwrap().as_bool() != on {
+                    app.volume.SetMute(on, null()).unwrap();
+                    done = true;
+                }
+            });
+        };
         let before = silent();
-        assert!(before.contains(&false), "nothing to mute");
-        let muted = mute().unwrap();
-        assert!(silent().iter().all(|silent| *silent));
-        // Already silent: the user's own mutes stay.
-        assert!(mute().is_none());
+        by_hand(true);
+        let mine = silent();
+        let muted = mute();
+        let during = silent();
         drop(muted);
-        assert_eq!(silent(), before);
+        let after = silent();
+        if !before.contains(&true) {
+            by_hand(false);
+        }
+        assert!(during.iter().all(|silent| *silent));
+        assert_eq!(after, mine);
+    }
+    #[test]
+    #[ignore = "Plays the start chime while every app is muted"]
+    fn start_chime_past_mute() {
+        let muted = mute().unwrap();
+        play_past_mute(crate::chime::START);
+        play_past_mute(crate::chime::END);
+        drop(muted);
+    }
+    #[test]
+    #[ignore = "Mutes every app for a few seconds and needs a desktop session"]
+    fn closed_app_gets_its_sound_back() {
+        let dir = std::env::temp_dir().join("talky-sound-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (app, quiet) = (dir.join("talkyprobe.exe"), dir.join("quiet.wav"));
+        let root = std::env::var("SystemRoot").unwrap();
+        let shell = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+        std::fs::copy(shell, &app).unwrap();
+        let mut wav = crate::chime::START.to_vec();
+        wav[44..].fill(0);
+        std::fs::write(&quiet, wav).unwrap();
+        let play = || {
+            let script = format!(
+                "$p=New-Object Media.SoundPlayer '{}';$p.PlayLooping();Start-Sleep 20",
+                quiet.display()
+            );
+            std::process::Command::new(&app)
+                .args(["-NoProfile", "-Command", &script])
+                .spawn()
+                .unwrap()
+        };
+        let state = || {
+            let mut found = None;
+            each_app(|app| {
+                if app.id.to_string().contains("talkyprobe") {
+                    found = Some(unsafe { app.volume.GetMute().unwrap().as_bool() });
+                }
+            });
+            found
+        };
+        let wait = |want| {
+            (0..100).any(|_| {
+                thread::sleep(Duration::from_millis(100));
+                state() == want
+            })
+        };
+        let mut first = play();
+        assert!(wait(Some(false)), "the app plays");
+        let muted = mute().unwrap();
+        assert_eq!(state(), Some(true));
+        first.kill().unwrap();
+        first.wait().unwrap();
+        assert!(wait(None), "the app is gone");
+        drop(muted);
+        let mut second = play();
+        assert!(wait(Some(true)), "Windows remembers the mute");
+        assert!(wait(Some(false)), "Talky lifts it");
+        second.kill().unwrap();
+        second.wait().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

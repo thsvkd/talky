@@ -35,18 +35,16 @@ fn live(
     // Speech waits in `rx` while the overlay appears.
     notify(app);
     let _ = layout(app, false);
-    // Muted, nobody would hear it.
-    if core.phase.load(SeqCst) == 1 && !core.mute.active() {
-        chime::play(cfg, chime::START);
+    if core.phase.load(SeqCst) == 1 {
+        chime::start(cfg, core.mute.active());
     }
     stream(
         &core,
         api,
         || {
             drop(device);
-            drop(session);
             if core.phase.load(SeqCst) == 2 {
-                chime::play(&core.config(), chime::END);
+                chime::end(&core.config(), session);
             }
         },
         rx,
@@ -59,6 +57,51 @@ fn live(
         || stop(app),
         samples,
     )
+}
+/// The longest test recording.
+const TRY: usize = 60 * 16000;
+/// Record a test sentence without sending it anywhere. Returns its length.
+pub fn capture(app: &AppHandle, cfg: &V) -> Result<V> {
+    let core = app.state::<Core>();
+    let session = core.mute.session(cfg, platform::mute);
+    let (device, rx) = audio::mic(cfg["mic"].as_str().unwrap_or(""))?;
+    notify(app);
+    let mut samples: Vec<i16> = vec![];
+    let (mut pos, mut voice) = (0, 0);
+    let mut heard = Instant::now();
+    let mut vad = core.vad.lock().unwrap();
+    let v = vad
+        .as_mut()
+        .context("음성 감지 모델을 불러오지 못했습니다.")?;
+    v.reset();
+    while core.phase.load(SeqCst) == 1 && samples.len() < TRY {
+        match rx.recv_timeout(Duration::from_millis(18)) {
+            Ok(chunk) => {
+                ensure!(!chunk.is_empty(), "마이크 연결이 끊겼습니다.");
+                samples.extend(chunk);
+                heard = Instant::now();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                ensure!(heard.elapsed().as_secs() < 4, "마이크에 입력이 없습니다.");
+            }
+            Err(_) => anyhow::bail!("마이크 입력이 중지됐습니다."),
+        }
+        while pos + 512 <= samples.len() {
+            let (speech, bands) = v.process(&samples[pos..pos + 512])?;
+            pos += 512;
+            voice += speech as usize;
+            let _ = app.emit("levels", bands);
+        }
+    }
+    stop(app);
+    drop(device);
+    drop(session);
+    samples.extend(rx.try_iter().flatten());
+    ensure!(core.phase.load(SeqCst) != 3, "취소");
+    ensure!(voice >= 2, NO_VOICE);
+    let length = json!(samples.len() as f64 / 16000.);
+    *core.clip.lock().unwrap() = samples;
+    Ok(length)
 }
 // The last argument is filled so a failed transcription keeps the audio.
 #[allow(clippy::too_many_arguments)]
@@ -248,6 +291,22 @@ fn keep_failed(
     let _ = app.emit_to("main", "done", json!({"row":item,"open":false}));
     anyhow::anyhow!("{e} 녹음은 기록에 남겼습니다.")
 }
+/// The space lets the next dictation continue on the same line.
+fn ending(mut text: String, cfg: &V) -> String {
+    if cfg["space"] == true && !text.ends_with(char::is_whitespace) {
+        text.push(' ');
+    }
+    text
+}
+#[test]
+fn trailing_space_is_optional() {
+    let end = |text: &str, cfg: V| ending(text.into(), &cfg);
+    // Settings saved by older versions have no "space" entry.
+    assert_eq!(end("끝.", json!({})), "끝.");
+    assert_eq!(end("끝.", json!({"space":false})), "끝.");
+    assert_eq!(end("끝.", json!({"space":true})), "끝. ");
+    assert_eq!(end("- 하나\n", json!({"space":true})), "- 하나\n");
+}
 pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Result<V> {
     let s = app.state::<Core>();
     let client = s.api.lock().unwrap().clone();
@@ -266,6 +325,7 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
                 Err(e) => return Err(keep_failed(app, &s, &samples, &name, &service, e)),
             }
         }
+        Job::Test => unreachable!(),
         Job::Redo(id, false) => {
             let rows = store::list(&s.db.lock().unwrap())?;
             let row = rows
@@ -359,7 +419,11 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
         if paste {
             platform::release_focus(app);
         }
-        let ok = platform::clipboard(text, if paste { target } else { 0 }, cfg["restore"] == true);
+        let ok = platform::clipboard(
+            ending(text, &cfg),
+            if paste { target } else { 0 },
+            cfg["restore"] == true,
+        );
         if !matches!(ok, Ok(true)) {
             let _ = app.emit(
                 "notice",

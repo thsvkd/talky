@@ -131,13 +131,18 @@ impl Api {
         ))
     }
     pub fn correct(&self, raw: &str, m: &V, cfg: &V) -> (String, &'static str) {
+        let (text, state) = self.polish(raw, m, cfg);
+        (replace(text, m, cfg), state)
+    }
+    /// Correction alone, before the replacements.
+    pub fn polish(&self, raw: &str, m: &V, cfg: &V) -> (String, &'static str) {
         if m["kind"] == "raw" {
             return (raw.into(), "원문");
         }
         let text = normalize(raw);
-        let (out, state) = if m["kind"] == "quick" {
+        if m["kind"] == "quick" {
             (text, "용어 적용")
-        } else if self.server.llm_provider == "off" {
+        } else if cfg["fix"] == false || self.server.llm_provider == "off" {
             (text, "교정 꺼짐")
         } else if text.chars().count() < 6 {
             (text, "짧은 입력")
@@ -149,8 +154,15 @@ impl Api {
                 Ok(_) => (text, "원문 보호"),
                 Err(_) => (text, "교정 실패 · 원문 사용"),
             }
-        };
-        (apply_pairs(out, &cfg["pairs"]), state)
+        }
+    }
+}
+/// Apply the user's replacements unless they are switched off.
+pub fn replace(text: String, m: &V, cfg: &V) -> String {
+    if m["kind"] == "raw" || cfg["swap"] == false {
+        text
+    } else {
+        apply_pairs(text, &cfg["pairs"])
     }
 }
 fn apply_pairs(mut s: String, pairs: &V) -> String {
@@ -264,6 +276,27 @@ pub fn safe(a: &str, b: &str) -> bool {
             .collect()
     }
     norm(a) == norm(b)
+}
+#[test]
+fn steps_can_be_switched_off() -> Result<()> {
+    // Nothing listens there: a request would report a failed correction.
+    let server = Server::parse(
+        json!({"stt_provider":"custom","stt_base":"http://127.0.0.1:9",
+        "stt_model":"s","llm_provider":"custom","small":"m"}),
+    )?;
+    let api = Api::new(server)?;
+    let mut cfg = json!({"words":[],"pairs":[["토키","Talky"]]});
+    let mode = |kind: &str| json!({"kind":kind,"prompt":""});
+    let run = |kind: &str, cfg: &V| api.correct("토키를 켜고 말해 보자", &mode(kind), cfg);
+    let on = ("Talky를 켜고 말해 보자".to_owned(), "교정 실패 · 원문 사용");
+    assert_eq!(run("safe", &cfg), on);
+    cfg["fix"] = json!(false);
+    assert_eq!(run("safe", &cfg), (on.0, "교정 꺼짐"));
+    cfg["swap"] = json!(false);
+    assert_eq!(run("safe", &cfg).0, "토키를 켜고 말해 보자");
+    cfg["swap"] = json!(true);
+    assert_eq!(run("raw", &cfg).0, "토키를 켜고 말해 보자");
+    Ok(())
 }
 #[test]
 fn tone() {

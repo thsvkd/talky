@@ -16,7 +16,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering::SeqCst},
-        mpsc, Mutex,
+        mpsc, Arc, Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -27,6 +27,10 @@ struct Core {
     db: Mutex<rusqlite::Connection>,
     api: Mutex<Option<api::Api>>,
     linked: Mutex<server::Linked>,
+    fixes: Mutex<server::Fixes>,
+    /// The last test recording. Never written to disk.
+    clip: Mutex<Vec<i16>>,
+    trying: AtomicBool,
     vad: Mutex<Option<audio::Vad>>,
     keys: mpsc::Sender<platform::Request>,
     phase: AtomicU8,
@@ -39,7 +43,7 @@ struct Core {
     /// The overlay is where the user put it; the last move waits to be saved.
     dragged: AtomicBool,
     moved: Mutex<Option<Instant>>,
-    mute: mute::Mute<platform::Muted>,
+    mute: Arc<mute::Mute<platform::Muted>>,
 }
 impl Core {
     fn config(&self) -> V {
@@ -48,6 +52,8 @@ impl Core {
 }
 enum Job {
     Mic(bool),
+    /// Record only, to try services on it.
+    Test,
     File(PathBuf),
     Redo(i64, bool),
 }
@@ -142,7 +148,7 @@ fn state(app: &AppHandle) -> V {
     } else {
         s.mode.lock().unwrap().clone()
     };
-    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note(),"esc":platform::esc_cancels()})
+    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"trying":s.trying.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note(),"esc":platform::esc_cancels()})
 }
 fn notify(app: &AppHandle) {
     let _ = app.emit("state", state(app));
@@ -178,7 +184,11 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
         "음성 모델을 먼저 연결하세요."
     );
     let external = matches!(job, Job::Mic(true));
-    let stage = if matches!(job, Job::Mic(_)) { 1 } else { 2 };
+    let stage = if matches!(job, Job::Mic(_) | Job::Test) {
+        1
+    } else {
+        2
+    };
     ensure!(
         s.phase.compare_exchange(0, stage, SeqCst, SeqCst).is_ok(),
         "진행 중인 작업을 마쳐주세요."
@@ -219,6 +229,7 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
         .unwrap_or_else(|| current(&cfg));
     *s.mode.lock().unwrap() = m;
     s.overlay.store(external, SeqCst);
+    s.trying.store(matches!(job, Job::Test), SeqCst);
     let app = app.clone();
     thread::spawn(move || {
         let s = app.state::<Core>();
@@ -227,7 +238,12 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
             notify(&app);
             let _ = layout(&app, false);
         }
-        let result = pipeline::run(&app, job, cfg, target, source);
+        let test = matches!(job, Job::Test);
+        let result = if test {
+            pipeline::capture(&app, &cfg)
+        } else {
+            pipeline::run(&app, job, cfg, target, source)
+        };
         let cancelled = s.phase.load(SeqCst) == 3;
         s.overlay.store(false, SeqCst);
         s.phase.store(0, SeqCst);
@@ -235,6 +251,9 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
         let _ = layout(&app, false);
         if !cancelled {
             match result {
+                Ok(length) if test => {
+                    let _ = app.emit_to("main", "clip", length);
+                }
                 Ok(item) => {
                     *s.last.lock().unwrap() = item.clone();
                     let _ = app.emit_to("main", "done", json!({"row":item,"open":target==0}));
@@ -280,6 +299,7 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
         *s.mode.lock().unwrap() = current(&new);
     }
     let reposition = new["mini"] != old["mini"] || new["dock"] != old["dock"];
+    let zoomed = new["zoom"] != old["zoom"];
     let preview =
         new["chimeVolume"].as_u64().unwrap_or(50) != old["chimeVolume"].as_u64().unwrap_or(50);
     if preview && s.phase.load(SeqCst) == 0 && !testing() {
@@ -287,23 +307,39 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
     }
     *s.cfg.lock().unwrap() = new;
     notify(app);
+    if zoomed {
+        zoom(app)?
+    }
     if reposition {
         layout(app, true)?
     }
+    Ok(())
+}
+/// Scale the main window's page as chosen; the overlay keeps its size.
+fn zoom(app: &AppHandle) -> Result<()> {
+    let percent = app.state::<Core>().config()["zoom"].as_f64();
+    let w = app.get_webview_window("main").context("메인 창")?;
+    w.set_zoom(percent.unwrap_or(100.).clamp(50., 200.) / 100.)?;
     Ok(())
 }
 /// Change the connected services and the profile in use together; without a
 /// profile nothing stays connected.
 fn connect(
     app: &AppHandle,
-    change: impl FnOnce(Option<&server::Server>, &mut server::Linked) -> Result<Option<server::Server>>,
+    change: impl FnOnce(
+        Option<&server::Server>,
+        &mut server::Linked,
+        &mut server::Fixes,
+    ) -> Result<Option<server::Server>>,
 ) -> Result<()> {
     let s = app.state::<Core>();
     ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
     let mut linked = s.linked.lock().unwrap();
+    let mut fixes = s.fixes.lock().unwrap();
     let now = s.api.lock().unwrap().as_ref().map(|a| a.server.clone());
-    let mut new = linked.clone();
-    let profile = change(now.as_deref(), &mut new)?;
+    let (mut new, mut kept) = (linked.clone(), fixes.clone());
+    let profile = change(now.as_deref(), &mut new, &mut kept)?;
+    kept.extend(profile.as_ref().and_then(server::Server::fix));
     let client = profile.map(api::Api::new).transpose()?;
     {
         let mut db = s.db.lock().unwrap();
@@ -312,17 +348,21 @@ fn connect(
             Some(c) => {
                 c.server.save(&tx)?;
                 server::Server::save_linked(&tx, &new)?;
+                server::Server::save_fixes(&tx, &kept, &new)?;
             }
             None => {
                 tx.execute("DELETE FROM server", [])?;
                 new.clear();
+                kept.clear();
             }
         }
         tx.commit()?;
     }
     *s.api.lock().unwrap() = client;
     *linked = new;
+    *fixes = kept;
     drop(linked);
+    drop(fixes);
     notify(app);
     Ok(())
 }
@@ -338,8 +378,8 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
         let bit = match arg.as_str() {
             Some("main") => 1,
             Some("rec") => 2,
-            _ => {
-                report("render failure");
+            why => {
+                report(&format!("render failure: {}", why.unwrap_or_default()));
                 std::process::exit(4)
             }
         };
@@ -416,44 +456,110 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
             let linked = s.linked.lock().unwrap();
             let api = s.api.lock().unwrap();
             let now = api.as_ref().map(|a| &a.server);
-            let borrowed = now.is_some_and(|n| linked.iter().any(|(id, o)| n.borrows(id, o)));
             let config = now.map(|n| n.public());
+            let fixes = server::Server::list_fixes(&s.fixes.lock().unwrap(), &linked);
             let linked = server::Server::list(&linked);
             return Ok(
-                json!({"config":config,"linked":linked,"borrowed":borrowed,"stt":providers::STT,"llm":providers::LLM}),
+                json!({"config":config,"linked":linked,"fixes":fixes,"stt":providers::STT,"llm":providers::LLM}),
             );
         }
-        "link" => connect(&app, |now, linked| {
-            server::Server::link(&arg, linked, now).map(Some)
+        "link" => connect(&app, |now, linked, fixes| {
+            let id = arg["id"].as_str().unwrap_or_default();
+            let old = linked.get(id).cloned();
+            let next = server::Server::link(&arg, linked, now)?;
+            server::follow(fixes, id, old.as_ref(), linked.get(id));
+            Ok(Some(next))
         })?,
-        "use" => connect(&app, |now, linked| {
+        "use" => connect(&app, |now, linked, _| {
             let id = arg.as_str().unwrap_or_default();
             let stt = linked.get(id).context("먼저 서비스를 연결하세요.")?;
             Ok(Some(now.context("전사 서비스")?.using(id, stt)))
         })?,
-        "correction" => connect(&app, |now, linked| {
+        "correction" => connect(&app, |now, linked, fixes| {
+            let now = now.context("전사 서비스를 먼저 연결하세요.")?;
+            let id = arg["llm_provider"].as_str().unwrap_or_default();
+            // A blank key keeps the one this service was set up with.
+            let base = if fixes.contains_key(id) {
+                now.fixing(id, linked, fixes)?
+            } else {
+                now.clone()
+            };
+            let next = base.correction(arg.clone(), linked)?;
+            // Set up for a comparison only: dictation keeps what it uses.
+            if arg["use"] == false && id != now.llm_provider {
+                fixes.extend(next.fix());
+                return Ok(Some(now.clone()));
+            }
+            Ok(Some(next))
+        })?,
+        "correct" => connect(&app, |now, linked, fixes| {
             now.context("전사 서비스를 먼저 연결하세요.")?
-                .correction(arg.clone(), linked)
+                .fixing(arg.as_str().unwrap_or_default(), linked, fixes)
                 .map(Some)
         })?,
-        "unlink" => connect(&app, |now, linked| {
+        "forget" => connect(&app, |now, _, fixes| {
+            let now = now.context("전사 서비스")?;
             let id = arg.as_str().unwrap_or_default();
+            fixes.remove(id);
+            Ok(Some(if now.llm_provider == id {
+                now.no_correction()
+            } else {
+                now.clone()
+            }))
+        })?,
+        "unlink" => connect(&app, |now, linked, fixes| {
+            let id = arg.as_str().unwrap_or_default();
+            server::follow(fixes, id, linked.get(id), None);
             Ok(now.context("전사 서비스")?.unlink(id, linked))
         })?,
         // One service alone: whether it answers, or what it makes of a recording.
         "check" => return Ok(json!(single(&s, &arg)?.verify().unwrap_or(false))),
-        "compare" => {
+        "hear" => {
             let api = single(&s, &arg["service"])?.with_words(&s.config());
-            let id = arg["id"].as_i64().context("기록")?;
-            let sound = store::audio(&s.db.lock().unwrap(), id)?;
-            let samples = audio::decode(Box::new(std::io::Cursor::new(sound)))?;
+            // Without an entry, the last test recording.
+            let samples = if let Some(id) = arg["id"].as_i64() {
+                let sound = store::audio(&s.db.lock().unwrap(), id)?;
+                audio::decode(Box::new(std::io::Cursor::new(sound)))?
+            } else {
+                s.clip.lock().unwrap().clone()
+            };
+            ensure!(!samples.is_empty(), "시험할 녹음이 없습니다.");
             ensure!(
                 samples.len() <= 300 * 16000,
-                "5분보다 긴 녹음은 비교할 수 없습니다."
+                "5분보다 긴 녹음은 시험할 수 없습니다."
             );
             let start = Instant::now();
             let text = api.transcribe(&samples)?;
             return Ok(json!({"text":text,"seconds":start.elapsed().as_secs_f64()}));
+        }
+        // The steps after transcription, with the settings being tried.
+        "polish" => {
+            let mut cfg = s.config();
+            for k in ["fix", "swap"] {
+                cfg[k] = json!(arg[k] == true);
+            }
+            let mut mode = cfg["modes"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["id"] == arg["mode"]))
+                .cloned()
+                .context("모드")?;
+            if arg["prompt"].is_string() {
+                mode["prompt"] = arg["prompt"].clone();
+            }
+            let api = s.api.lock().unwrap().clone().context("전사 서비스")?;
+            let api = match arg["llm"].as_str() {
+                Some(id) if arg["fix"] == true => {
+                    let (linked, fixes) = (s.linked.lock().unwrap(), s.fixes.lock().unwrap());
+                    api::Api::new(api.server.fixing(id, &linked, &fixes)?)?
+                }
+                _ => api,
+            };
+            let start = Instant::now();
+            let raw = arg["raw"].as_str().context("전사 원문")?;
+            let (text, state) = api.polish(raw, &mode, &cfg);
+            let seconds = start.elapsed().as_secs_f64();
+            let out = api::replace(text.clone(), &mode, &cfg);
+            return Ok(json!({"text":text,"out":out,"state":state,"seconds":seconds}));
         }
         "health" => {
             let api = s.api.lock().unwrap().clone();
@@ -463,6 +569,7 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
             platform::clipboard(arg.as_str().context("복사할 내용")?.into(), 0, false)?;
         }
         "record" => start(&app, Job::Mic(arg == true))?,
+        "try" => start(&app, Job::Test)?,
         "cancel" => cancel(&app),
         "stop" => stop(&app),
         "file" => {
@@ -529,7 +636,7 @@ fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
     let (db, cfg) = if testing() {
         let db = rusqlite::Connection::open_in_memory()?;
         db.execute_batch(
-            "CREATE TABLE entries(id INTEGER PRIMARY KEY,stamp REAL,info BLOB,sound BLOB);",
+            "CREATE TABLE prefs(id INTEGER PRIMARY KEY,val BLOB);CREATE TABLE entries(id INTEGER PRIMARY KEY,stamp REAL,info BLOB,sound BLOB);",
         )?;
         (db, store::defaults())
     } else {
@@ -541,12 +648,16 @@ fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
     audio::runtime()?;
     let profile = server::Server::load(&db)?;
     let linked = server::Server::load_linked(&db, profile.as_ref())?;
+    let fixes = server::Server::load_fixes(&db, profile.as_ref(), &linked)?;
     let api = profile.map(api::Api::new).transpose()?;
     let core = Core {
         cfg: Mutex::new(cfg),
         db: Mutex::new(db),
         api: Mutex::new(api),
         linked: Mutex::new(linked),
+        fixes: Mutex::new(fixes),
+        clip: Mutex::default(),
+        trying: AtomicBool::new(false),
         vad: Mutex::new(Some(audio::Vad::new()?)),
         mode: Mutex::new(V::Null),
         last: Mutex::new(V::Null),
@@ -665,6 +776,7 @@ fn boot() -> Result<()> {
             };
             let k = platform::key(&app.state::<Core>().config());
             let a = app.handle().clone();
+            let _ = zoom(&a);
             if testing() {
                 return Ok(());
             }

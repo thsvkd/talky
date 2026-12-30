@@ -28,7 +28,7 @@ On Windows run `pwsh -NoProfile -File scripts/check.ps1` instead. The scripts do
 
 ## Connect and try it
 
-Pick a **전사 서비스** (transcription service) and enter its key, then optionally a **교정 서비스** (correction service). For your own server, enter the base URL and model IDs; use HTTPS except for loopback, and **re-enter the key each time you save** or the next requests will omit authentication. Hosted services keep the saved key when the field is left blank.
+On **모델** (models), click **음성 모델** to pick a transcription service and enter its key, then optionally add **교정 모델** (correction). **말해서 시험** records a test sentence and shows what each step does to it. For your own server, enter the base URL and model IDs; use HTTPS except for loopback, and **re-enter the key each time you save** or the next requests will omit authentication. Hosted services keep the saved key when the field is left blank.
 
 | Endpoint relative to the base | Required behavior |
 | --- | --- |
@@ -41,7 +41,7 @@ See the [example payloads](server.md). Start with **있는 그대로** (raw) in 
 ## Limits and privacy
 
 - Microphone sessions stop at five minutes. Imported files are limited to 30 minutes.
-- **설정** (settings) controls the hotkey, chime volume, clipboard behavior and retention. **녹음 중 컴퓨터 소리 끄기** mutes the computer before the microphone opens and until it closes, so that its sound does not reach the transcript. It is on by default and also silences the start chime. Turning off automatic paste still copies dictation from other apps to the clipboard.
+- **설정** (settings) controls the hotkey, chime volume, clipboard behavior and retention. **녹음 중 컴퓨터 소리 끄기** mutes the computer before the microphone opens and until it closes, so that its sound does not reach the transcript. It is on by default. On macOS and Linux it also silences the start chime. **끝에 공백 넣기** adds a space after the inserted text (off by default). Ctrl (Command on macOS) with `+`, `-` or `0` changes the size of the main window. Turning off automatic paste still copies dictation from other apps to the clipboard.
 - By default, Talky keeps text and audio for 30 days in `local.db` under `%LOCALAPPDATA%\Talky\desktop` (Windows), `~/Library/Application Support/Talky` (macOS) or `~/.local/share/talky` (Linux). Choose **새 기록 저장 → 저장 안 함** to stop saving new entries. Existing records and copies held by your server are separate.
 - Stored content is encrypted under your user account: DPAPI on Windows; AES-256-GCM with a key in the Keychain or Secret Service on macOS and Linux, or in a `0600` key file next to the database when no keyring is available. Timestamps and row IDs remain readable. Avoid sharing logs, voice samples or credentials in issues.
 

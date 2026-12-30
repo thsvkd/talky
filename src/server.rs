@@ -36,6 +36,45 @@ pub struct Stt {
 /// profile in use, whose format older versions still read.
 pub type Linked = BTreeMap<String, Stt>;
 
+/// Settings of one correction service.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Fix {
+    pub base: String,
+    pub key: String,
+    pub small: String,
+    pub big: String,
+    /// Only set in the database, where the key is then left out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    borrowed: bool,
+}
+impl Fix {
+    /// Whether it runs on the key of this transcription service.
+    fn borrows(&self, id: &str, stt: &Stt) -> bool {
+        self.key == stt.key && (id != "custom" || self.base == stt.base)
+    }
+}
+/// Every correction service set up so far, so switching back needs no key.
+pub type Fixes = BTreeMap<String, Fix>;
+/// Correction that runs on a transcription key follows that key when it
+/// changes and is forgotten together with it.
+pub fn follow(fixes: &mut Fixes, id: &str, old: Option<&Stt>, new: Option<&Stt>) {
+    let (Some(fix), Some(old)) = (fixes.get_mut(id), old) else {
+        return;
+    };
+    if !fix.borrows(id, old) {
+        return;
+    }
+    if let Some(new) = new {
+        fix.key = new.key.clone();
+        if fix.base == old.base {
+            fix.base = new.base.clone();
+        }
+    } else {
+        fixes.remove(id);
+    }
+}
+
 fn address(base: &str) -> Result<String> {
     let url = Url::parse(base.trim()).map_err(|_| anyhow::anyhow!("서버 주소를 확인하세요."))?;
     let local = matches!(url.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
@@ -195,6 +234,47 @@ impl Server {
             ..self.clone()
         }
     }
+    /// The correction in use, unless it is off.
+    pub fn fix(&self) -> Option<(String, Fix)> {
+        (self.llm_provider != "off").then(|| {
+            let fix = Fix {
+                base: self.llm_base.clone(),
+                key: self.llm_key.clone(),
+                small: self.small.clone(),
+                big: self.big.clone(),
+                borrowed: false,
+            };
+            (self.llm_provider.clone(), fix)
+        })
+    }
+    /// The same transcription with another correction service: as it was set up
+    /// before, or on the key of the connected service of the same kind.
+    pub fn fixing(&self, id: &str, linked: &Linked, fixes: &Fixes) -> Result<Self> {
+        if id == self.llm_provider {
+            return Ok(self.clone());
+        }
+        match fixes.get(id) {
+            Some(f) => Ok(Self {
+                llm_provider: id.into(),
+                llm_base: f.base.clone(),
+                llm_key: f.key.clone(),
+                small: f.small.clone(),
+                big: f.big.clone(),
+                ..self.clone()
+            }),
+            None => self.correction(json!({"llm_provider":id}), linked),
+        }
+    }
+    pub fn no_correction(&self) -> Self {
+        Self {
+            llm_provider: "off".into(),
+            llm_base: String::new(),
+            llm_key: String::new(),
+            small: String::new(),
+            big: String::new(),
+            ..self.clone()
+        }
+    }
     /// One service on its own, to check it or to compare it.
     pub fn alone(id: &str, stt: &Stt) -> Self {
         Self {
@@ -243,9 +323,7 @@ impl Server {
             self.clone()
         };
         if old.is_some_and(|o| next.borrows(id, &o)) {
-            next.llm_provider = "off".into();
-            (next.llm_base, next.llm_key) = Default::default();
-            (next.small, next.big) = Default::default();
+            next = next.no_correction();
         }
         Some(next)
     }
@@ -314,6 +392,57 @@ impl Server {
             [crypt(&serde_json::to_vec(linked)?, true)?],
         )?;
         Ok(())
+    }
+    pub fn list_fixes(fixes: &Fixes, linked: &Linked) -> Value {
+        fixes
+            .iter()
+            .map(|(id, f)| {
+                let borrowed = linked.get(id).is_some_and(|o| f.borrows(id, o));
+                json!({"id":id,"base":f.base,"small":f.small,"big":f.big,"borrowed":borrowed})
+            })
+            .collect()
+    }
+    /// A borrowed key is stored once, with its transcription service, so that it
+    /// is gone when an older version removes it there.
+    pub fn save_fixes(db: &Connection, fixes: &Fixes, linked: &Linked) -> Result<()> {
+        let mut fixes = fixes.clone();
+        for (id, fix) in &mut fixes {
+            if linked.get(id).is_some_and(|stt| fix.borrows(id, stt)) {
+                fix.key.clear();
+                fix.borrowed = true;
+            }
+        }
+        db.execute(
+            "REPLACE INTO server (id,profile) VALUES (3,?)",
+            [crypt(&serde_json::to_vec(&fixes)?, true)?],
+        )?;
+        Ok(())
+    }
+    pub fn load_fixes(db: &Connection, now: Option<&Self>, linked: &Linked) -> Result<Fixes> {
+        let row = db
+            .query_row("SELECT profile FROM server WHERE id=3", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .optional()?;
+        let mut fixes: Fixes = match row {
+            Some(bytes) => serde_json::from_slice(&crypt(&bytes, false)?)?,
+            None => Fixes::new(),
+        };
+        fixes.retain(|id, fix| {
+            if !std::mem::take(&mut fix.borrowed) {
+                return true;
+            }
+            let Some(stt) = linked.get(id) else {
+                return false;
+            };
+            fix.key = stt.key.clone();
+            if id == "custom" {
+                fix.base = stt.base.clone();
+            }
+            true
+        });
+        fixes.extend(now.and_then(Self::fix));
+        Ok(fixes)
     }
     /// Call after `load`. The service in use always counts as connected, also
     /// when an older version saved it.
@@ -508,10 +637,80 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn correction_services_are_remembered() -> Result<()> {
+        let mut linked = Linked::new();
+        let mut fixes = Fixes::new();
+        let now = link(json!({"id":"openai","key":"k1"}), &mut linked, None)?;
+        let own = now.correction(
+            json!({"llm_provider":"custom","llm_base":"https://a.example/v1","llm_key":"own","small":"m"}),
+            &linked,
+        )?;
+        fixes.extend(own.fix());
+        // A connected service corrects without being set up.
+        let now = own.fixing("openai", &linked, &fixes)?;
+        assert_eq!(
+            (now.llm_key.as_str(), now.small.as_str()),
+            ("k1", "gpt-6-luna")
+        );
+        fixes.extend(now.fix());
+        // Back again without typing anything.
+        let back = now.fixing("custom", &linked, &fixes)?;
+        assert_eq!(
+            (
+                back.llm_base.as_str(),
+                back.llm_key.as_str(),
+                back.small.as_str()
+            ),
+            ("https://a.example/v1", "own", "m")
+        );
+        assert!(back.fixing("groq", &linked, &fixes).is_err());
+        // Borrowed keys follow the service, own keys stay.
+        let (old, new) = (
+            linked["openai"].clone(),
+            Stt {
+                key: "k2".into(),
+                ..linked["openai"].clone()
+            },
+        );
+        follow(&mut fixes, "openai", Some(&old), Some(&new));
+        follow(&mut fixes, "custom", Some(&old), None);
+        assert_eq!((fixes["openai"].key.as_str(), fixes.len()), ("k2", 2));
+        follow(&mut fixes, "openai", Some(&new), None);
+        assert!(!fixes.contains_key("openai") && fixes.contains_key("custom"));
+        // Encrypted, listed without keys, and not needed by older versions.
+        let db = Connection::open_in_memory()?;
+        Server::load(&db)?;
+        fixes.extend(
+            link(json!({"id":"openai","key":"k3"}), &mut linked, None)?
+                .correction(json!({"llm_provider":"openai"}), &linked)?
+                .fix(),
+        );
+        Server::save_fixes(&db, &fixes, &linked)?;
+        let bytes: Vec<u8> =
+            db.query_row("SELECT profile FROM server WHERE id=3", [], |r| r.get(0))?;
+        assert!(!String::from_utf8_lossy(&bytes).contains("own"));
+        assert_eq!(Server::load_fixes(&db, None, &linked)?, fixes);
+        // An older version changed or removed the service meanwhile.
+        linked.get_mut("openai").unwrap().key = "k4".into();
+        let later = Server::load_fixes(&db, None, &linked)?;
+        assert_eq!(later["openai"].key, "k4");
+        let later = Server::load_fixes(&db, None, &Linked::new())?;
+        assert!(!later.contains_key("openai") && later.contains_key("custom"));
+        assert!(!Server::list_fixes(&fixes, &linked)
+            .to_string()
+            .contains("own"));
+        assert_eq!(back.no_correction().fix(), None);
+        Ok(())
+    }
+    #[test]
     fn unlinking_forgets_the_key_everywhere() -> Result<()> {
         let mut linked = Linked::new();
         let now = link(json!({"id":"openai","key":"k1"}), &mut linked, None)?;
-        link(json!({"id":"groq","key":"q1"}), &mut linked, Some(&now))?;
+        link(
+            json!({"id":"groq","key":"quiet-key-1"}),
+            &mut linked,
+            Some(&now),
+        )?;
         let now = now.correction(json!({"llm_provider":"openai"}), &linked)?;
         let now = now.unlink("openai", &mut linked).unwrap();
         assert_eq!(
@@ -520,7 +719,7 @@ mod tests {
                 now.stt_key.as_str(),
                 now.llm_provider.as_str()
             ),
-            ("groq", "q1", "off")
+            ("groq", "quiet-key-1", "off")
         );
         assert!(!serde_json::to_string(&now)?.contains("k1"));
         // Correction with a key of its own goes on.
@@ -541,11 +740,15 @@ mod tests {
         old.save(&db)?;
         let mut linked = Server::load_linked(&db, Server::load(&db)?.as_ref())?;
         assert_eq!(linked["openai"].key, "k1");
-        link(json!({"id":"groq","key":"q1"}), &mut linked, Some(&old))?;
+        link(
+            json!({"id":"groq","key":"quiet-key-1"}),
+            &mut linked,
+            Some(&old),
+        )?;
         Server::save_linked(&db, &linked)?;
         let bytes: Vec<u8> =
             db.query_row("SELECT profile FROM server WHERE id=2", [], |r| r.get(0))?;
-        assert!(!String::from_utf8_lossy(&bytes).contains("q1"));
+        assert!(!String::from_utf8_lossy(&bytes).contains("quiet-key-1"));
         assert_eq!(
             Server::load_linked(&db, Server::load(&db)?.as_ref())?,
             linked

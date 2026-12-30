@@ -23,6 +23,39 @@ fn scaled(wav: &[u8], level: u64) -> Vec<u8> {
     data
 }
 
+/// Played once the microphone is open. macOS and Linux silence the output
+/// itself, so there it is only heard when the computer is not muted.
+pub fn start(cfg: &Value, muted: bool) {
+    if !muted {
+        play(cfg, START);
+    }
+    #[cfg(windows)]
+    if muted {
+        past_mute(cfg, START, || ());
+    }
+}
+/// Played once the microphone is closed; `session` brings the sound back.
+pub fn end<M: Send + 'static>(cfg: &Value, session: crate::mute::Session<M>) {
+    #[cfg(windows)]
+    if session.active() && volume(cfg) > 0 {
+        // The other apps come back after the chime: a mixer would repeat it late.
+        return past_mute(cfg, END, move || drop(session));
+    }
+    drop(session);
+    play(cfg, END);
+}
+#[cfg(windows)]
+fn past_mute(cfg: &Value, wav: &'static [u8], then: impl FnOnce() + Send + 'static) {
+    let level = volume(cfg);
+    let _ = thread::Builder::new()
+        .name("recording-chime".into())
+        .spawn(move || {
+            if level > 0 {
+                crate::platform::play_past_mute(&scaled(wav, level));
+            }
+            then()
+        });
+}
 pub fn play(cfg: &Value, wav: &'static [u8]) {
     let level = volume(cfg);
     if level == 0 {
