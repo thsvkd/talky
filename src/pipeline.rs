@@ -222,6 +222,7 @@ fn keep_failed(
     s: &Core,
     samples: &[i16],
     name: &str,
+    service: &str,
     e: anyhow::Error,
 ) -> anyhow::Error {
     let keep = s.config()["keep"].as_u64().unwrap_or(0);
@@ -234,7 +235,7 @@ fn keep_failed(
     }
     let mut item = json!({"time":store::now(),"source":name,"duration":samples.len() as f64/16000.,
         "live":false,"stt":0.,"llm":0.,"text":"전사에 실패한 녹음입니다. 다시 전사해 주세요.","raw":"",
-        "mode":s.mode.lock().unwrap()["name"],"state":"전사 실패","icon":"microphone"});
+        "mode":s.mode.lock().unwrap()["name"],"state":"전사 실패","icon":"microphone","service":service});
     let saved = store::put(
         &s.db.lock().unwrap(),
         &mut item,
@@ -251,17 +252,18 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
     let s = app.state::<Core>();
     let client = s.api.lock().unwrap().clone();
     let api = client
-        .context("설정에서 전사 서비스를 연결하세요.")?
+        .context("음성 모델을 먼저 연결하세요.")?
         .with_words(&cfg);
     let api = &api;
     let live_job = matches!(job, Job::Mic(_));
     let start = Instant::now();
+    let mut service = api.server.stt_provider.clone();
     let (samples, raw, end) = match job {
         Job::Mic(_) => {
             let mut samples = vec![];
             match live(app, api, &cfg, &mut samples) {
                 Ok((raw, end)) => (samples, raw, end),
-                Err(e) => return Err(keep_failed(app, &s, &samples, &name, e)),
+                Err(e) => return Err(keep_failed(app, &s, &samples, &name, &service, e)),
             }
         }
         Job::Redo(id, false) => {
@@ -270,6 +272,8 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
                 .iter()
                 .find(|v| v["id"] == id)
                 .context("삭제된 기록입니다.")?;
+            // Correcting again keeps the transcript, so it keeps its origin.
+            service = row["service"].as_str().unwrap_or("").into();
             (vec![], row["raw"].as_str().unwrap_or("").to_string(), start)
         }
         other => {
@@ -335,7 +339,7 @@ pub fn run(app: &AppHandle, job: Job, cfg: V, target: isize, name: String) -> Re
         }
     };
     ensure!(s.phase.load(SeqCst) != 3, "취소");
-    let mut item = json!({"time":store::now(),"source":name,"duration":samples.len() as f64/16000.,"live":live_job,"stt":stt,"llm":mark.elapsed().as_secs_f64(),"text":text,"raw":raw,"mode":mode["name"],"state":status,"icon":"microphone"});
+    let mut item = json!({"time":store::now(),"source":name,"duration":samples.len() as f64/16000.,"live":live_job,"stt":stt,"llm":mark.elapsed().as_secs_f64(),"text":text,"raw":raw,"mode":mode["name"],"state":status,"icon":"microphone","service":service});
     let current = s.config();
     let keep = current["keep"].as_u64().unwrap_or(0);
     let bytes = if keep == 2 && !samples.is_empty() {

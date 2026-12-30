@@ -15,6 +15,7 @@ fn timed_public_sample() -> Result<()> {
     let core = Core {
         cfg: Mutex::new(cfg.clone()),
         db: Mutex::new(rusqlite::Connection::open_in_memory()?),
+        linked: Mutex::default(),
         api: Mutex::new(None),
         vad: Mutex::new(Some(audio::Vad::new()?)),
         mode: Mutex::new(V::Null),

@@ -6,7 +6,7 @@ use reqwest::{blocking::Client, Url};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields, default)]
@@ -22,6 +22,19 @@ pub struct Server {
     pub small: String,
     pub big: String,
 }
+
+/// One connected transcription service.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct Stt {
+    pub base: String,
+    pub key: String,
+    pub secret: String,
+    pub model: String,
+}
+/// Every connected transcription service by provider id. Kept beside the
+/// profile in use, whose format older versions still read.
+pub type Linked = BTreeMap<String, Stt>;
 
 fn address(base: &str) -> Result<String> {
     let url = Url::parse(base.trim()).map_err(|_| anyhow::anyhow!("서버 주소를 확인하세요."))?;
@@ -157,6 +170,110 @@ impl Server {
         }
         Ok(s)
     }
+    fn stt(&self) -> Stt {
+        Stt {
+            base: self.stt_base.clone(),
+            key: self.stt_key.clone(),
+            secret: self.stt_secret.clone(),
+            model: self.stt_model.clone(),
+        }
+    }
+    /// Whether correction runs on the key of this transcription service.
+    pub fn borrows(&self, id: &str, stt: &Stt) -> bool {
+        self.llm_provider == id
+            && self.llm_key == stt.key
+            && (id != "custom" || self.llm_base == stt.base)
+    }
+    /// The same correction settings behind another transcription service.
+    pub fn using(&self, id: &str, stt: &Stt) -> Self {
+        Self {
+            stt_provider: id.into(),
+            stt_base: stt.base.clone(),
+            stt_key: stt.key.clone(),
+            stt_secret: stt.secret.clone(),
+            stt_model: stt.model.clone(),
+            ..self.clone()
+        }
+    }
+    /// One service on its own, to check it or to compare it.
+    pub fn alone(id: &str, stt: &Stt) -> Self {
+        Self {
+            llm_provider: "off".into(),
+            ..Self::default()
+        }
+        .using(id, stt)
+    }
+    /// Add or change one service. Returns the profile to use from now on: the
+    /// first service is used at once, later ones wait to be chosen.
+    pub fn link(value: &Value, linked: &mut Linked, now: Option<&Self>) -> Result<Self> {
+        let id = value["id"].as_str().unwrap_or_default();
+        let old = linked.get(id).cloned();
+        let new = Self::merge(
+            json!({"stt_provider":id,"stt_base":value["base"].as_str().unwrap_or(""),
+                "stt_key":value["key"].as_str().unwrap_or(""),
+                "stt_secret":value["secret"].as_str().unwrap_or(""),
+                "stt_model":value["model"].as_str().unwrap_or(""),"llm_provider":"off"}),
+            old.as_ref().map(|o| Self::alone(id, o)).as_ref(),
+        )?;
+        let stt = new.stt();
+        linked.insert(id.into(), stt.clone());
+        let Some(now) = now else { return Ok(new) };
+        let mut next = if now.stt_provider == id {
+            now.using(id, &stt)
+        } else {
+            now.clone()
+        };
+        // Correction borrowed this service's key, so it follows the new one.
+        if let Some(o) = old.filter(|o| next.borrows(id, o)) {
+            next.llm_key = stt.key;
+            if next.llm_base == o.base {
+                next.llm_base = stt.base;
+            }
+        }
+        Ok(next)
+    }
+    /// Forget one service and its key. Correction that borrowed the key stops
+    /// too. Returns nothing once no service is left.
+    pub fn unlink(&self, id: &str, linked: &mut Linked) -> Option<Self> {
+        let old = linked.remove(id);
+        let mut next = if self.stt_provider == id {
+            let (id, stt) = linked.iter().next()?;
+            self.using(id, stt)
+        } else {
+            self.clone()
+        };
+        if old.is_some_and(|o| next.borrows(id, &o)) {
+            next.llm_provider = "off".into();
+            (next.llm_base, next.llm_key) = Default::default();
+            (next.small, next.big) = Default::default();
+        }
+        Some(next)
+    }
+    /// Change correction only. Blank fields borrow from the connected service
+    /// of the same kind.
+    pub fn correction(&self, mut value: Value, linked: &Linked) -> Result<Self> {
+        let id = value["llm_provider"].as_str().unwrap_or("").to_owned();
+        if let Some(o) = linked.get(&id) {
+            let blank = |k: &str| value[k].as_str().unwrap_or("").trim().is_empty();
+            let same = value["llm_base"]
+                .as_str()
+                .is_some_and(|b| b.trim().trim_end_matches('/') == o.base);
+            let (no_base, no_key) = (blank("llm_base"), blank("llm_key"));
+            // A key this service had of its own stays, as for transcription.
+            let own = id != "custom" && self.llm_provider == id;
+            if id == "custom" && no_base {
+                value["llm_base"] = json!(o.base);
+            }
+            if no_key && !own && (id != "custom" || no_base || same) {
+                value["llm_key"] = json!(o.key);
+            }
+        }
+        let mut all = serde_json::to_value(self)?;
+        for k in ["llm_provider", "llm_base", "llm_key", "small", "big"] {
+            all[k] = json!(value[k].as_str().unwrap_or(""));
+        }
+        Self::merge(all, Some(self))
+    }
     /// Settings saved before 0.3 described one OpenAI-compatible server.
     fn upgrade(value: Value) -> Value {
         if value.get("base").is_none() {
@@ -183,6 +300,37 @@ impl Server {
             [crypt(&serde_json::to_vec(self)?, true)?],
         )?;
         Ok(())
+    }
+    /// The services in `linked`, without their keys.
+    pub fn list(linked: &Linked) -> Value {
+        linked
+            .iter()
+            .map(|(id, s)| json!({"id":id,"base":s.base,"model":s.model}))
+            .collect()
+    }
+    pub fn save_linked(db: &Connection, linked: &Linked) -> Result<()> {
+        db.execute(
+            "REPLACE INTO server (id,profile) VALUES (2,?)",
+            [crypt(&serde_json::to_vec(linked)?, true)?],
+        )?;
+        Ok(())
+    }
+    /// Call after `load`. The service in use always counts as connected, also
+    /// when an older version saved it.
+    pub fn load_linked(db: &Connection, now: Option<&Self>) -> Result<Linked> {
+        let row = db
+            .query_row("SELECT profile FROM server WHERE id=2", [], |row| {
+                row.get::<_, Vec<u8>>(0)
+            })
+            .optional()?;
+        let mut linked: Linked = match row {
+            Some(bytes) => serde_json::from_slice(&crypt(&bytes, false)?)?,
+            None => Linked::new(),
+        };
+        if let Some(s) = now {
+            linked.insert(s.stt_provider.clone(), s.stt());
+        }
+        Ok(linked)
     }
     pub fn load(db: &Connection) -> Result<Option<Self>> {
         db.execute_batch(
@@ -280,6 +428,128 @@ mod tests {
         let moved =
             json!({"stt_provider":"azure","stt_base":"https://b.example","llm_provider":"off"});
         assert!(Server::merge(moved, Some(&azure)).is_err());
+        Ok(())
+    }
+    fn link(value: Value, linked: &mut Linked, now: Option<&Server>) -> Result<Server> {
+        Server::link(&value, linked, now)
+    }
+    #[test]
+    fn several_services_stay_connected() -> Result<()> {
+        let mut linked = Linked::new();
+        let first = link(json!({"id":"openai","key":"k1"}), &mut linked, None)?;
+        assert_eq!(first.stt_provider, "openai");
+        // A second service waits until it is chosen.
+        let now = link(json!({"id":"gemini","key":"g1"}), &mut linked, Some(&first))?;
+        assert_eq!((now.stt_provider.as_str(), linked.len()), ("openai", 2));
+        let now = now.using("gemini", &linked["gemini"]);
+        assert_eq!(now.stt_key, "g1");
+        assert!(now.stt_base.contains("generativelanguage"));
+        // A failed change leaves everything as it was.
+        assert!(link(json!({"id":"groq","key":""}), &mut linked, Some(&now)).is_err());
+        assert_eq!(linked.len(), 2);
+        // A blank key keeps the stored one while the model changes.
+        link(
+            json!({"id":"openai","model":"whisper-1"}),
+            &mut linked,
+            Some(&now),
+        )?;
+        assert_eq!(
+            (
+                linked["openai"].key.as_str(),
+                linked["openai"].model.as_str()
+            ),
+            ("k1", "whisper-1")
+        );
+        let listed = Server::list(&linked).to_string();
+        assert!(!listed.contains("k1") && !listed.contains("g1"));
+        Ok(())
+    }
+    #[test]
+    fn correction_borrows_and_follows_a_connected_key() -> Result<()> {
+        let mut linked = Linked::new();
+        let gemini = link(json!({"id":"gemini","key":"g1"}), &mut linked, None)?;
+        assert!(gemini
+            .correction(json!({"llm_provider":"openai"}), &linked)
+            .is_err());
+        link(
+            json!({"id":"openai","key":"k1"}),
+            &mut linked,
+            Some(&gemini),
+        )?;
+        let now = gemini.correction(json!({"llm_provider":"openai"}), &linked)?;
+        assert_eq!((now.stt_key.as_str(), now.llm_key.as_str()), ("g1", "k1"));
+        let now = link(json!({"id":"openai","key":"k2"}), &mut linked, Some(&now))?;
+        assert_eq!((now.stt_key.as_str(), now.llm_key.as_str()), ("g1", "k2"));
+        assert!(now.borrows("openai", &linked["openai"]));
+        // A key typed for correction is its own and does not follow.
+        let own = now.correction(json!({"llm_provider":"openai","llm_key":"own"}), &linked)?;
+        let own = link(json!({"id":"openai","key":"k3"}), &mut linked, Some(&own))?;
+        assert_eq!(own.llm_key, "own");
+        assert!(!own.borrows("openai", &linked["openai"]));
+        let own = own.correction(json!({"llm_provider":"openai","small":"m"}), &linked)?;
+        assert_eq!((own.llm_key.as_str(), own.small.as_str()), ("own", "m"));
+        // The key of your own server is never sent to another address.
+        link(
+            json!({"id":"custom","base":"https://a.example/v1","key":"c1","model":"stt"}),
+            &mut linked,
+            Some(&own),
+        )?;
+        let typed = |base: &str| json!({"llm_provider":"custom","llm_base":base,"small":"m"});
+        let same = own.correction(typed(""), &linked)?;
+        assert_eq!(
+            (same.llm_base.as_str(), same.llm_key.as_str()),
+            ("https://a.example/v1", "c1")
+        );
+        assert_eq!(
+            own.correction(typed("https://b.example/v1"), &linked)?
+                .llm_key,
+            ""
+        );
+        Ok(())
+    }
+    #[test]
+    fn unlinking_forgets_the_key_everywhere() -> Result<()> {
+        let mut linked = Linked::new();
+        let now = link(json!({"id":"openai","key":"k1"}), &mut linked, None)?;
+        link(json!({"id":"groq","key":"q1"}), &mut linked, Some(&now))?;
+        let now = now.correction(json!({"llm_provider":"openai"}), &linked)?;
+        let now = now.unlink("openai", &mut linked).unwrap();
+        assert_eq!(
+            (
+                now.stt_provider.as_str(),
+                now.stt_key.as_str(),
+                now.llm_provider.as_str()
+            ),
+            ("groq", "q1", "off")
+        );
+        assert!(!serde_json::to_string(&now)?.contains("k1"));
+        // Correction with a key of its own goes on.
+        let own = now.correction(json!({"llm_provider":"groq","llm_key":"own"}), &linked)?;
+        link(json!({"id":"gemini","key":"g1"}), &mut linked, Some(&own))?;
+        let own = own.unlink("groq", &mut linked).unwrap();
+        assert_eq!((own.stt_key.as_str(), own.llm_key.as_str()), ("g1", "own"));
+        assert!(own.unlink("gemini", &mut linked).is_none());
+        Ok(())
+    }
+    #[test]
+    fn connected_services_survive_older_versions() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        assert!(Server::load(&db)?.is_none());
+        // Saved by 0.4.1: one profile, no list.
+        let old =
+            Server::parse(json!({"stt_provider":"openai","stt_key":"k1","llm_provider":"off"}))?;
+        old.save(&db)?;
+        let mut linked = Server::load_linked(&db, Server::load(&db)?.as_ref())?;
+        assert_eq!(linked["openai"].key, "k1");
+        link(json!({"id":"groq","key":"q1"}), &mut linked, Some(&old))?;
+        Server::save_linked(&db, &linked)?;
+        let bytes: Vec<u8> =
+            db.query_row("SELECT profile FROM server WHERE id=2", [], |r| r.get(0))?;
+        assert!(!String::from_utf8_lossy(&bytes).contains("q1"));
+        assert_eq!(
+            Server::load_linked(&db, Server::load(&db)?.as_ref())?,
+            linked
+        );
         Ok(())
     }
 }

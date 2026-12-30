@@ -26,6 +26,7 @@ struct Core {
     cfg: Mutex<V>,
     db: Mutex<rusqlite::Connection>,
     api: Mutex<Option<api::Api>>,
+    linked: Mutex<server::Linked>,
     vad: Mutex<Option<audio::Vad>>,
     keys: mpsc::Sender<platform::Request>,
     phase: AtomicU8,
@@ -174,7 +175,7 @@ fn start(app: &AppHandle, job: Job) -> Result<()> {
     let cfg = s.config();
     ensure!(
         s.api.lock().unwrap().is_some(),
-        "설정에서 전사 서버를 먼저 연결하세요."
+        "음성 모델을 먼저 연결하세요."
     );
     let external = matches!(job, Job::Mic(true));
     let stage = if matches!(job, Job::Mic(_)) { 1 } else { 2 };
@@ -291,6 +292,46 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
     }
     Ok(())
 }
+/// Change the connected services and the profile in use together; without a
+/// profile nothing stays connected.
+fn connect(
+    app: &AppHandle,
+    change: impl FnOnce(Option<&server::Server>, &mut server::Linked) -> Result<Option<server::Server>>,
+) -> Result<()> {
+    let s = app.state::<Core>();
+    ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
+    let mut linked = s.linked.lock().unwrap();
+    let now = s.api.lock().unwrap().as_ref().map(|a| a.server.clone());
+    let mut new = linked.clone();
+    let profile = change(now.as_deref(), &mut new)?;
+    let client = profile.map(api::Api::new).transpose()?;
+    {
+        let mut db = s.db.lock().unwrap();
+        let tx = db.transaction()?;
+        match &client {
+            Some(c) => {
+                c.server.save(&tx)?;
+                server::Server::save_linked(&tx, &new)?;
+            }
+            None => {
+                tx.execute("DELETE FROM server", [])?;
+                new.clear();
+            }
+        }
+        tx.commit()?;
+    }
+    *s.api.lock().unwrap() = client;
+    *linked = new;
+    drop(linked);
+    notify(app);
+    Ok(())
+}
+fn single(s: &Core, id: &V) -> Result<api::Api> {
+    let id = id.as_str().unwrap_or_default();
+    let linked = s.linked.lock().unwrap();
+    let stt = linked.get(id).context("먼저 서비스를 연결하세요.")?;
+    api::Api::new(server::Server::alone(id, stt))
+}
 fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
     let s = app.state::<Core>();
     if testing() && cmd == "test" {
@@ -372,23 +413,47 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
         }
         "devices" => return Ok(json!(audio::devices())),
         "server" => {
-            let config = s.api.lock().unwrap().as_ref().map(|a| a.server.public());
-            return Ok(json!({"config":config,"stt":providers::STT,"llm":providers::LLM}));
+            let linked = s.linked.lock().unwrap();
+            let api = s.api.lock().unwrap();
+            let now = api.as_ref().map(|a| &a.server);
+            let borrowed = now.is_some_and(|n| linked.iter().any(|(id, o)| n.borrows(id, o)));
+            let config = now.map(|n| n.public());
+            let linked = server::Server::list(&linked);
+            return Ok(
+                json!({"config":config,"linked":linked,"borrowed":borrowed,"stt":providers::STT,"llm":providers::LLM}),
+            );
         }
-        "configure" => {
-            ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
-            let old = s.api.lock().unwrap().as_ref().map(|a| a.server.clone());
-            let profile = server::Server::merge(arg, old.as_deref())?;
-            let new_client = api::Api::new(profile)?;
-            new_client.server.save(&s.db.lock().unwrap())?;
-            *s.api.lock().unwrap() = Some(new_client);
-            notify(&app);
-        }
-        "disconnect" => {
-            ensure!(s.phase.load(SeqCst) == 0, "진행 중인 작업을 마쳐주세요.");
-            s.db.lock().unwrap().execute("DELETE FROM server", [])?;
-            *s.api.lock().unwrap() = None;
-            notify(&app);
+        "link" => connect(&app, |now, linked| {
+            server::Server::link(&arg, linked, now).map(Some)
+        })?,
+        "use" => connect(&app, |now, linked| {
+            let id = arg.as_str().unwrap_or_default();
+            let stt = linked.get(id).context("먼저 서비스를 연결하세요.")?;
+            Ok(Some(now.context("전사 서비스")?.using(id, stt)))
+        })?,
+        "correction" => connect(&app, |now, linked| {
+            now.context("전사 서비스를 먼저 연결하세요.")?
+                .correction(arg.clone(), linked)
+                .map(Some)
+        })?,
+        "unlink" => connect(&app, |now, linked| {
+            let id = arg.as_str().unwrap_or_default();
+            Ok(now.context("전사 서비스")?.unlink(id, linked))
+        })?,
+        // One service alone: whether it answers, or what it makes of a recording.
+        "check" => return Ok(json!(single(&s, &arg)?.verify().unwrap_or(false))),
+        "compare" => {
+            let api = single(&s, &arg["service"])?.with_words(&s.config());
+            let id = arg["id"].as_i64().context("기록")?;
+            let sound = store::audio(&s.db.lock().unwrap(), id)?;
+            let samples = audio::decode(Box::new(std::io::Cursor::new(sound)))?;
+            ensure!(
+                samples.len() <= 300 * 16000,
+                "5분보다 긴 녹음은 비교할 수 없습니다."
+            );
+            let start = Instant::now();
+            let text = api.transcribe(&samples)?;
+            return Ok(json!({"text":text,"seconds":start.elapsed().as_secs_f64()}));
         }
         "health" => {
             let api = s.api.lock().unwrap().clone();
@@ -474,11 +539,14 @@ fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
     let pos = serde_json::from_value(cfg["overlay_pos"].clone()).ok();
     let (keys, rx) = mpsc::channel();
     audio::runtime()?;
-    let api = server::Server::load(&db)?.map(api::Api::new).transpose()?;
+    let profile = server::Server::load(&db)?;
+    let linked = server::Server::load_linked(&db, profile.as_ref())?;
+    let api = profile.map(api::Api::new).transpose()?;
     let core = Core {
         cfg: Mutex::new(cfg),
         db: Mutex::new(db),
         api: Mutex::new(api),
+        linked: Mutex::new(linked),
         vad: Mutex::new(Some(audio::Vad::new()?)),
         mode: Mutex::new(V::Null),
         last: Mutex::new(V::Null),

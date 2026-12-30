@@ -8,10 +8,20 @@
     <link rel="stylesheet" href="index.css" />
   </head>
   <body>
-    <aside></aside>
-    <main></main>
+    <nav class="rail" aria-label="메뉴"></nav>
+    <section class="col">
+      <h1></h1>
+      <div class="tool"></div>
+      <div class="items"></div>
+      <div class="under"></div>
+    </section>
+    <main>
+      <div id="now" hidden></div>
+      <div id="pane"></div>
+    </main>
+    <footer></footer>
     <dialog id="modal"></dialog>
-    <output id="toast"></output>
+    <output id="toast" role="status"></output>
     <script src="icons.js"></script>
     <script src="base.js"></script>
     <script src="index.js"></script>

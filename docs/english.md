@@ -36,7 +36,7 @@ Pick a **전사 서비스** (transcription service) and enter its key, then opti
 | `POST /audio/transcriptions` | Accept a multipart WAV with `language=ko` and return JSON with `text`. |
 | `POST /chat/completions` | Accept `chat_template_kwargs` and return non-streaming `choices[0].message.content`. |
 
-See the [example payloads](server.md). Start with **있는 그대로** (raw) in a text editor. Switch to **자연스럽게** (conservative editing) and compare the original and edited text in **기록** (history). The editor checks for changes to numbers, negation and speech level. It cannot recover tone already lost during transcription.
+See the [example payloads](server.md). Start with **있는 그대로** (raw) in a text editor. Switch to **자연스럽게** (conservative editing) and compare the original and edited text in **홈** (home). The editor checks for changes to numbers, negation and speech level. It cannot recover tone already lost during transcription.
 
 ## Limits and privacy
 
