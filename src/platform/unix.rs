@@ -26,7 +26,9 @@ pub fn crypt(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
     static KEY: Mutex<Option<Vec<u8>>> = Mutex::new(None);
     let mut cached = KEY.lock().unwrap();
     if cached.is_none() {
-        *cached = Some(if cfg!(test) {
+        // The self-test must not leave a key behind, or wait for the prompt that
+        // macOS shows when a build with another signature reads the key.
+        *cached = Some(if cfg!(test) || crate::testing() {
             vec![1; 32]
         } else {
             // The keyring runs its own async runtime, so keep it off ours.
