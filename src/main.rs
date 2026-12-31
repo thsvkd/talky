@@ -300,10 +300,11 @@ fn persist(app: &AppHandle, new: V) -> Result<()> {
     }
     let reposition = new["mini"] != old["mini"] || new["dock"] != old["dock"];
     let zoomed = new["zoom"] != old["zoom"];
-    let preview =
-        new["chimeVolume"].as_u64().unwrap_or(50) != old["chimeVolume"].as_u64().unwrap_or(50);
-    if preview && s.phase.load(SeqCst) == 0 && !testing() {
-        chime::play(&new, chime::END);
+    let changed = [chime::Chime::Start, chime::Chime::End]
+        .into_iter()
+        .find(|c| c.level(&new) != c.level(&old));
+    if let Some(chime) = changed.filter(|_| s.phase.load(SeqCst) == 0 && !testing()) {
+        chime::preview(&new, chime, &s.mute, platform::mute);
     }
     *s.cfg.lock().unwrap() = new;
     notify(app);

@@ -752,6 +752,16 @@ body.wide {
   -webkit-line-clamp: 4;
   -webkit-box-orient: vertical;
 }
+/* Changes must stay reachable, so this scrolls. Six lines fit between rows. */
+.got > .diff {
+  display: block;
+  max-height: 9em;
+  overflow-y: auto;
+  line-height: 1.5;
+}
+.got > .diff.tall {
+  max-height: 24em;
+}
 .node > .row {
   padding: 0 9px 9px;
   gap: 4px;
@@ -763,11 +773,16 @@ body.wide {
 .node > .row .icon {
   width: 30px;
 }
-mark {
+.got ins {
   border-radius: 3px;
   background: var(--tint);
   box-shadow: 0 0 0 2px var(--tint);
-  color: inherit;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.got del {
+  color: var(--muted);
 }
 .plus {
   position: absolute;

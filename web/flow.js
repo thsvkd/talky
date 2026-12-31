@@ -78,10 +78,10 @@ const recipe = (c) =>
   ]);
 const outdated = (c) => c.result?.done && c.result.recipe !== recipe(c);
 
-/** Escape `b` and mark the words that `a` does not have in that order. */
-function marked(a, b) {
+/** Escape `b`, striking out the words of `a` it lost and marking the new ones. */
+function changes(a, b) {
   const x = a.split(/\s+/).filter(Boolean),
-    parts = b.split(/(\s+)/),
+    parts = b.trim().split(/(\s+)/),
     y = parts.filter((s) => s.trim());
   // Long recordings would take too long to line up.
   if (x.length * y.length > 250000) return esc(b);
@@ -94,17 +94,40 @@ function marked(a, b) {
         x[i] === y[j]
           ? t[i + 1][j + 1] + 1
           : Math.max(t[i + 1][j], t[i][j + 1]);
-  const same = new Set();
-  for (let i = 0, j = 0; i < x.length && j < y.length; )
-    if (x[i] === y[j]) (same.add(j), i++, j++);
-    else if (t[i + 1][j] >= t[i][j + 1]) i++;
-    else j++;
-  let n = 0;
-  return parts
-    .map((s) =>
-      !s.trim() || same.has(n++) ? esc(s) : `<mark>${esc(s)}</mark>`,
-    )
-    .join("");
+  const del = (s) => (s ? `<del>${esc(s)}</del>` : ""),
+    ins = (s) => (s ? `<ins>${esc(s)}</ins>` : "");
+  let html = "",
+    lost = [],
+    added = [];
+  // Changes next to each other read as one: everything old, then everything new.
+  const flush = () => {
+    const tail = lost.length === added.length && added.map(([w], n) => {
+      // Only punctuation or an ending came or went.
+      const old = lost[n];
+      if (w.startsWith(old)) return esc(old) + ins(w.slice(old.length));
+      if (old.startsWith(w)) return esc(w) + del(old.slice(w.length));
+    });
+    if (tail && tail.every(Boolean))
+      html += tail.map((s, n) => s + esc(added[n][1])).join("");
+    else {
+      if (lost.length)
+        html += (/\S$/.test(html) ? " " : "") + del(lost.join(" ")) + " ";
+      const text = added.map((word) => word.join("")).join("");
+      html += ins(text.trimEnd()) + esc(text.slice(text.trimEnd().length));
+    }
+    lost = [];
+    added = [];
+  };
+  for (let i = 0, j = 0; i < x.length || j < y.length; )
+    if (i < x.length && x[i] === y[j]) {
+      flush();
+      html += esc(y[j] + (parts[2 * j + 1] || ""));
+      (i++, j++);
+    } else if (j === y.length || (i < x.length && t[i + 1][j] >= t[i][j + 1]))
+      lost.push(x[i++]);
+    else added.push([y[j], parts[2 * j++ + 1] || ""]);
+  flush();
+  return html;
 }
 
 // 시험
@@ -269,7 +292,9 @@ function produced(c, k) {
   const before = (k === "rep" && step(c, "llm")?.text) || step(c, "stt")?.text;
   return (
     (s.text
-      ? `<div>${k === "stt" ? esc(s.text) : marked(before, s.text)}</div>`
+      ? k === "stt"
+        ? `<div>${esc(s.text)}</div>`
+        : `<div class="diff ${F.tries.length ? "" : "tall"}" tabindex="0">${changes(before, s.text)}</div>`
       : "") +
     (s.note ? `<p class="${s.state === "err" ? "bad" : "dim"}">${esc(s.note)}</p>` : "") +
     (s.seconds ? `<small class="num">${seconds(s.seconds)}</small>` : "")

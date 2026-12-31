@@ -4,20 +4,42 @@ use std::thread;
 pub const START: &[u8] = include_bytes!("../assets/ready.wav");
 pub const END: &[u8] = include_bytes!("../assets/finish.wav");
 
-fn volume(cfg: &Value) -> u64 {
-    if cfg["chime"] == false {
-        return 0;
+#[derive(Clone, Copy)]
+pub enum Chime {
+    Start,
+    End,
+}
+impl Chime {
+    /// The volume setting, even while the chimes are off.
+    pub fn level(self, cfg: &Value) -> u64 {
+        let key = match self {
+            Self::Start => "startVolume",
+            Self::End => "chimeVolume",
+        };
+        cfg[key].as_u64().unwrap_or(50).min(100)
     }
-    cfg["chimeVolume"].as_u64().unwrap_or(50).min(100)
+    fn volume(self, cfg: &Value) -> u64 {
+        if cfg["chime"] == false {
+            return 0;
+        }
+        self.level(cfg)
+    }
+    fn wav(self) -> &'static [u8] {
+        match self {
+            Self::Start => START,
+            Self::End => END,
+        }
+    }
 }
 
 // Both embedded WAVs have a 44-byte header and mono 16-bit PCM.
-// Keep the original start level at 50%. Never change the system mixer.
-fn scaled(wav: &[u8], level: u64) -> Vec<u8> {
+// Squared, so that the slider feels even: 50% halves the file, 100% doubles it.
+// Never change the system mixer.
+pub fn scaled(wav: &[u8], level: u64) -> Vec<u8> {
     let mut data = wav.to_vec();
     for pair in data[44..].as_chunks_mut::<2>().0.iter_mut() {
         let sample = i16::from_le_bytes([pair[0], pair[1]]);
-        let adjusted = (i32::from(sample) * level as i32 / 50).clamp(-32768, 32767);
+        let adjusted = (i32::from(sample) * (level * level) as i32 / 5000).clamp(-32768, 32767);
         pair.copy_from_slice(&(adjusted as i16).to_le_bytes());
     }
     data
@@ -27,43 +49,60 @@ fn scaled(wav: &[u8], level: u64) -> Vec<u8> {
 /// itself, so there it is only heard when the computer is not muted.
 pub fn start(cfg: &Value, muted: bool) {
     if !muted {
-        play(cfg, START);
+        play(cfg, Chime::Start);
     }
     #[cfg(windows)]
     if muted {
-        past_mute(cfg, START, || ());
+        past_mute(cfg, Chime::Start, || ());
     }
 }
 /// Played once the microphone is closed; `session` brings the sound back.
 pub fn end<M: Send + 'static>(cfg: &Value, session: crate::mute::Session<M>) {
     #[cfg(windows)]
-    if session.active() && volume(cfg) > 0 {
+    if session.active() && Chime::End.volume(cfg) > 0 {
         // The other apps come back after the chime: a mixer would repeat it late.
-        return past_mute(cfg, END, move || drop(session));
+        return past_mute(cfg, Chime::End, move || drop(session));
     }
     drop(session);
-    play(cfg, END);
+    play(cfg, Chime::End);
+}
+/// Plays a chime as loud as a recording would, for the volume settings.
+pub fn preview<M: Send + 'static>(
+    cfg: &Value,
+    chime: Chime,
+    mute: &std::sync::Arc<crate::mute::Mute<M>>,
+    silence: impl FnOnce() -> Option<M>,
+) {
+    if cfg!(windows) && chime.volume(cfg) > 0 {
+        let session = mute.session(cfg, silence);
+        #[cfg(windows)]
+        if session.active() {
+            return past_mute(cfg, chime, move || drop(session));
+        }
+        drop(session);
+    }
+    play(cfg, chime);
 }
 #[cfg(windows)]
-fn past_mute(cfg: &Value, wav: &'static [u8], then: impl FnOnce() + Send + 'static) {
-    let level = volume(cfg);
+fn past_mute(cfg: &Value, chime: Chime, then: impl FnOnce() + Send + 'static) {
+    let level = chime.volume(cfg);
     let _ = thread::Builder::new()
         .name("recording-chime".into())
         .spawn(move || {
             if level > 0 {
-                crate::platform::play_past_mute(&scaled(wav, level));
+                crate::platform::play_past_mute(&scaled(chime.wav(), level));
             }
             then()
         });
 }
-pub fn play(cfg: &Value, wav: &'static [u8]) {
-    let level = volume(cfg);
+fn play(cfg: &Value, chime: Chime) {
+    let level = chime.volume(cfg);
     if level == 0 {
         return;
     }
     let _ = thread::Builder::new()
         .name("recording-chime".into())
-        .spawn(move || sound(&scaled(wav, level)));
+        .spawn(move || sound(&scaled(chime.wav(), level)));
 }
 
 #[cfg(windows)]
@@ -154,10 +193,12 @@ mod tests {
 
     #[test]
     fn existing_preferences_and_mute() {
-        assert_eq!(volume(&json!({})), 50);
-        assert_eq!(volume(&json!({"chime":false,"chimeVolume":90})), 0);
-        assert_eq!(volume(&json!({"chimeVolume":0})), 0);
-        assert_eq!(volume(&json!({"chimeVolume":200})), 100);
+        for (chime, key) in [(Chime::Start, "startVolume"), (Chime::End, "chimeVolume")] {
+            assert_eq!(chime.volume(&json!({})), 50);
+            assert_eq!(chime.volume(&json!({"chime":false,key:90})), 0);
+            assert_eq!(chime.volume(&json!({key:0})), 0);
+            assert_eq!(chime.volume(&json!({key:200})), 100);
+        }
     }
 
     #[test]
@@ -169,7 +210,6 @@ mod tests {
             assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 24000);
             assert_eq!(&wav[34..40], b"\x10\x00data");
             assert!((4800..24000).contains(&wav.len()));
-            assert_eq!(scaled(wav, 50), wav);
             assert!(scaled(wav, 0)[44..].iter().all(|b| *b == 0));
             let peak = |data: &[u8]| {
                 data[44..]
@@ -181,6 +221,7 @@ mod tests {
                     .unwrap()
             };
             assert!(peak(wav) > 0);
+            assert_eq!(peak(&scaled(wav, 50)), peak(wav) / 2);
             assert_eq!(peak(&scaled(wav, 100)), 2 * peak(wav));
         }
     }

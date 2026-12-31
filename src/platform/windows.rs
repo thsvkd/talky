@@ -415,8 +415,9 @@ mod tests {
     #[ignore = "Plays the start chime while every app is muted"]
     fn start_chime_past_mute() {
         let muted = mute().unwrap();
-        play_past_mute(crate::chime::START);
-        play_past_mute(crate::chime::END);
+        for wav in [crate::chime::START, crate::chime::END] {
+            play_past_mute(&crate::chime::scaled(wav, 50));
+        }
         drop(muted);
     }
     #[test]

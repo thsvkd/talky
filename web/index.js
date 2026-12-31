@@ -50,6 +50,12 @@ const input = (name, value = "", attr = "") =>
   `<input name="${name}" value="${esc(value)}" ${attr}>`;
 const setting = (name, desc, control) =>
   `<div class="set"><div><b>${name}</b>${desc ? `<p>${desc}</p>` : ""}</div>${control}</div>`;
+const loudness = (key, name) =>
+  setting(
+    name,
+    "",
+    `<span class="volume"><input type="range" id="${key}" data-config="${key}" aria-label="${name}" min="0" max="100" step="1" value="${Number(cfg[key])}" ${cfg.chime ? "" : "disabled"}><output for="${key}">${Number(cfg[key])}%</output></span>`,
+  );
 const facts = (list) =>
   `<dl class="facts">${list.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join("")}</dl>`;
 const alertBox = (icon, title, text, style = "") =>
@@ -478,11 +484,8 @@ const settings = {
         "시작할 때는 올라가는 소리, 끝날 때는 내려가는 소리가 납니다",
         toggle("chime", "녹음 효과음"),
       ) +
-      setting(
-        "효과음 볼륨",
-        "",
-        `<span class="volume"><input type="range" id="chimeVolume" data-config="chimeVolume" aria-label="효과음 볼륨" min="0" max="100" step="1" value="${Number(cfg.chimeVolume)}" ${cfg.chime ? "" : "disabled"}><output for="chimeVolume">${Number(cfg.chimeVolume)}%</output></span>`,
-      ),
+      loudness("startVolume", "시작음 볼륨") +
+      loudness("chimeVolume", "종료음 볼륨"),
   ],
   window: [
     "녹음 창",
@@ -877,7 +880,7 @@ document.onchange = async (e) => {
 document.oninput = (e) => {
   const el = e.target;
   if (el.dataset.flow === "prompt") typePrompt(el);
-  else if (el.id === "chimeVolume") el.nextElementSibling.value = el.value + "%";
+  else if (el.closest(".volume")) el.nextElementSibling.value = el.value + "%";
   else if (el.id === "seek") {
     if (player) player.currentTime = Number(el.value);
   } else if (el.id === "q") {
