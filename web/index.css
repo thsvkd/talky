@@ -327,6 +327,9 @@ form:not(.add, .row) {
   border-radius: 50%;
   background: var(--red);
 }
+.rail .new {
+  background: var(--accent);
+}
 
 /* 목록 */
 .col {

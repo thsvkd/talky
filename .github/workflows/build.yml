@@ -76,7 +76,7 @@ jobs:
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [windows, unix]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -87,10 +87,22 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Installed apps only accept a list signed with the key they carry.
+      - name: Sign checksums
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq minisign
+          cd dist
+          sha256sum * > SHA256SUMS
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/minisign.key"
+          minisign -S -s "$RUNNER_TEMP/minisign.key" -m SHA256SUMS
+          rm "$RUNNER_TEMP/minisign.key"
+          minisign -V -P "$(sed -n 's/^const KEY: &str = "\(.*\)";$/\1/p' ../src/update.rs)" -m SHA256SUMS
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          sha256sum * > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" * --verify-tag --title "Talky ${GITHUB_REF_NAME#v}" --notes-file "../docs/releases/$GITHUB_REF_NAME.md"

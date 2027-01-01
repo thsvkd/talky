@@ -36,7 +36,7 @@
 | Linux x64 | `Talky_<버전>_amd64.deb` | `sudo apt install ./Talky_<버전>_amd64.deb` |
 | Linux arm64 (Raspberry Pi 64비트 등) | `Talky_<버전>_arm64.deb` | `sudo apt install ./Talky_<버전>_arm64.deb` |
 
-Linux 패키지는 Debian 12, Ubuntu 22.04 이상을 대상으로 합니다.
+Linux 패키지는 Debian 12, Ubuntu 22.04 이상을 대상으로 합니다. 설치한 뒤에는 **설정 → 업데이트**에서 [새 버전으로 바꿀 수 있습니다](docs/guide.md#새-버전으로-업데이트하기).
 
 #### macOS에서 처음 열 때
 

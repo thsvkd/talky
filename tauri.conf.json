@@ -1,6 +1,6 @@
 {
   "productName": "Talky",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "identifier": "org.talkyapp.desktop",
   "build": {
     "frontendDist": "web"

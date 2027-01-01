@@ -183,7 +183,9 @@ const lists = {
     item("pairs", "자동 치환", cfg.pairs.length + "개"),
   settings: () =>
     Object.entries(settings)
-      .map(([id, [name, desc]]) => item(id, name, desc))
+      .map(([id, [name, desc]]) =>
+        item(id, name, desc, id === "update" && state.update?.version ? badge("새 버전") : ""),
+      )
       .join(""),
 };
 const tools = {
@@ -419,6 +421,25 @@ const spacing = () =>
     "이어서 말해도 앞 문장과 붙지 않도록 글자 끝에 공백을 하나 넣습니다",
     toggle("space", "끝에 공백 넣기"),
   );
+function version() {
+  const { version, checked, step } = state.update || {};
+  return setting(
+    `Talky ${esc(state.version)}`,
+    version
+      ? `${esc(version)} 버전으로 업데이트할 수 있습니다. 설치가 끝나면 Talky를 다시 실행합니다.` +
+          (state.os === "macos"
+            ? " 그 뒤 손쉬운 사용 권한을 다시 허용해야 할 수 있습니다."
+            : "")
+      : checked
+        ? "최신 버전입니다"
+        : "새 버전이 있는지 확인하세요",
+    step != null
+      ? btn("", step === "install" ? "설치하는 중" : `내려받는 중 ${Number(step)}%`, "loader", "num", "disabled")
+      : version
+        ? btn("install", "업데이트", "", "primary")
+        : btn("update", "지금 확인", "refresh-cw"),
+  );
+}
 const settings = {
   general: [
     "일반",
@@ -529,6 +550,18 @@ const settings = {
         `<form class="row" data-form="retention"><input type="number" name="days" id="days" min="1" max="36500" aria-label="보관 일수" value="${cfg.days || 30}" ${cfg.days ? "" : "disabled"}>일<label class="row"><input type="checkbox" id="forever" ${cfg.days ? "" : "checked"}>무제한</label><button class="btn">적용</button></form>`,
       ),
   ],
+  update: [
+    "업데이트",
+    "버전, 새 버전 확인",
+    () =>
+      version() +
+      setting(
+        "새 버전 자동 확인",
+        "Talky를 켤 때와 6시간마다 GitHub에서 확인합니다. 설치는 직접 눌러야 시작합니다.",
+        toggle("updates", "새 버전 자동 확인"),
+      ) +
+      setting("바뀐 점", "릴리스 안내를 브라우저에서 엽니다", btn("notes", "열기")),
+  ],
 };
 
 // 그리기
@@ -585,7 +618,7 @@ function render() {
     '<img src="talky.svg" alt="Talky" width="28" height="28">' +
       PAGES.map(
         ([id, name, icon]) =>
-          `<button type="button" data-act="go:${id}" ${id === page ? 'aria-current="page"' : ""}>${ic(icon, 18)}<span>${name}</span>${id === "models" && down ? '<i title="연결을 확인하지 못했습니다"></i>' : ""}</button>`,
+          `<button type="button" data-act="go:${id}" ${id === page ? 'aria-current="page"' : ""}>${ic(icon, 18)}<span>${name}</span>${id === "models" && down ? '<i title="연결을 확인하지 못했습니다"></i>' : id === "settings" && state.update?.version ? '<i class="new" title="새 버전이 있습니다"></i>' : ""}</button>`,
       ).join(""),
   );
   put($(".col h1"), PAGES.find(([id]) => id === page)[1]);
@@ -1013,6 +1046,12 @@ const acts = {
   cancel: () => api("cancel"),
   quit: () => api("quit"),
   reset: () => api("reset"),
+  async update() {
+    await api("update");
+    toast(state.update.version ? `새 버전이 있습니다: ${state.update.version}` : "최신 버전입니다");
+  },
+  install: () => api("install"),
+  notes: () => api("notes"),
   key: keyEditor,
   privacy: () => go("settings", "privacy"),
   toggle: (k) => save({ [k]: !cfg[k] }),
@@ -1134,6 +1173,7 @@ async function boot() {
   srv = await api("server");
   await reload();
   if (state.test) return selfTest();
+  if (state.update?.done) toast(`업데이트를 마쳤습니다. 지금 버전은 ${state.version}입니다`);
   if (state.configured) verify();
   else go("models");
   devices = await api("devices");

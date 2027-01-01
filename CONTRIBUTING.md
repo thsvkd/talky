@@ -27,6 +27,7 @@ Linux의 단축키, 녹음, 붙여넣기를 끝까지 확인하려면 버려도 
 | 중간 전사와 취소 | [pipeline.rs](src/pipeline.rs) | 남은 음성 처리, 취소 후 붙여넣기 방지 |
 | 서버 설정과 요청 | [server.rs](src/server.rs), [api.rs](src/api.rs) | 기본 주소 검증, 키 비노출, 말투와 숫자 보호 |
 | 기록과 보관 기간 | [store.rs](src/store.rs) | 저장 안 함, 녹음 제외, 만료와 무제한 |
+| 앱 안의 업데이트 | [update.rs](src/update.rs) | 서명과 체크섬 거부, 설치 실패 시 복구, 재실행 |
 | 창과 앱 명령 | [main.rs](src/main.rs), [메인 화면](web/index.js), [오버레이](web/rec.js) | 두 창의 상태 일치, 설정 저장, 모드 전환 |
 
 ## 검증 절차
@@ -55,4 +56,4 @@ cargo test --release --locked probe::timed_public_sample -- --ignored --nocaptur
 
 ## 릴리스 전 확인
 
-`v<버전>` 태그를 푸시하면 네 플랫폼의 빌드와 `SHA256SUMS`가 GitHub Releases에 올라갑니다. 태그 전에 `docs/releases/v<버전>.md`를 작성하세요. Cargo.toml과 tauri.conf.json의 버전, Cargo.lock 변경, [외부 고지](NOTICE.md)를 함께 확인하세요. 깨끗한 체크아웃에서 두 검사 스크립트를 실행하고 배포할 파일을 직접 선별합니다. 개발용 설정이나 개인 서버가 포함된 설치본을 공유하지 마세요.
+`v<버전>` 태그를 푸시하면 네 플랫폼의 빌드와 `SHA256SUMS`, 그 서명(`SHA256SUMS.minisig`)이 GitHub Releases에 올라갑니다. 서명에는 저장소 시크릿 `UPDATE_SIGNING_KEY`([minisign](https://jedisct1.github.io/minisign/) 비밀 키)를 쓰며, 공개 키는 [update.rs](src/update.rs)에 있습니다. 이 키를 잃어버리면 이미 설치된 앱이 새 버전을 받지 못합니다. 설치된 앱은 파일 이름으로 새 버전을 찾으므로 `Talky_<버전>_<플랫폼>` 형식을 유지하세요. 태그 전에 `docs/releases/v<버전>.md`를 작성하세요. Cargo.toml과 tauri.conf.json의 버전, Cargo.lock 변경, [외부 고지](NOTICE.md)를 함께 확인하세요. 깨끗한 체크아웃에서 두 검사 스크립트를 실행하고 배포할 파일을 직접 선별합니다. 개발용 설정이나 개인 서버가 포함된 설치본을 공유하지 마세요.

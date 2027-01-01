@@ -10,6 +10,7 @@ mod probe;
 mod providers;
 mod server;
 mod store;
+mod update;
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value as V};
 use std::{
@@ -44,6 +45,8 @@ struct Core {
     dragged: AtomicBool,
     moved: Mutex<Option<Instant>>,
     mute: Arc<mute::Mute<platform::Muted>>,
+    /// The newer version, and how far its installation is.
+    update: Mutex<V>,
 }
 impl Core {
     fn config(&self) -> V {
@@ -148,7 +151,7 @@ fn state(app: &AppHandle) -> V {
     } else {
         s.mode.lock().unwrap().clone()
     };
-    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"trying":s.trying.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note(),"esc":platform::esc_cancels()})
+    json!({"configured":s.api.lock().unwrap().is_some(),"test":testing(),"phase":stage,"mode":m["name"],"modeid":m["id"],"cfg":cfg,"hooked":s.hooked.load(SeqCst),"trying":s.trying.load(SeqCst),"overlay":s.overlay.load(SeqCst),"os":std::env::consts::OS,"hotkeyNote":platform::hotkey_note(),"esc":platform::esc_cancels(),"version":update::VERSION,"update":*s.update.lock().unwrap()})
 }
 fn notify(app: &AppHandle) {
     let _ = app.emit("state", state(app));
@@ -600,6 +603,9 @@ fn call(app: AppHandle, cmd: String, arg: V) -> Result<V> {
             persist(&app, cfg)?;
             layout(&app, true)?;
         }
+        "update" => update::check(&app)?,
+        "install" => update::install(&app)?,
+        "notes" => update::notes()?,
         "quit" => {
             ensure!(s.phase.load(SeqCst) == 0, "현재 작업을 마쳐주세요.");
             app.exit(0);
@@ -671,6 +677,7 @@ fn init() -> Result<(Core, mpsc::Receiver<platform::Request>)> {
         dragged: AtomicBool::new(false),
         moved: Mutex::new(None),
         mute: mute::Mute::new(),
+        update: Mutex::new(json!({"done":!testing() && update::finished()})),
     };
     Ok((core, rx))
 }
@@ -831,7 +838,7 @@ fn boot() -> Result<()> {
                 .separator()
                 .text("exit", "종료")
                 .build()?;
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Talky")
                 .menu(&menu)
@@ -870,7 +877,9 @@ fn boot() -> Result<()> {
                 })
                 .build(app)?;
             let _ = layout(&a, true);
-            if command(&std::env::args().collect::<Vec<_>>()) == Command::Show {
+            let updated = a.state::<Core>().update.lock().unwrap()["done"] == true;
+            update::watch(a.clone());
+            if updated || command(&std::env::args().collect::<Vec<_>>()) == Command::Show {
                 show(&a);
             }
             Ok(())
